@@ -128,6 +128,30 @@ func TestDeployCMDMutasticAutostartContract(t *testing.T) {
 	}
 }
 
+func TestDeployCMDRelaunchesOpenDeckViaExplorer(t *testing.T) {
+	raw, err := os.ReadFile("deploy/deploy.cmd")
+	if err != nil {
+		t.Fatalf("read deploy script: %v", err)
+	}
+	lines := normalizedSourceLines(string(raw))
+	joined := strings.Join(lines, "\n")
+
+	shortcutLine := findUniqueSourceLine(t, lines,
+		`$ws.createshortcut('%startup%\opendeck.lnk')`,
+		`$s.targetpath = '%opendeck_exe%'`,
+		`$s.workingdirectory = '%localappdata%\opendeck'`,
+		`$s.save()`,
+		`|| goto :fail`,
+	)
+	relaunchLine := findUniqueSourceLine(t, lines, `explorer.exe "%opendeck_exe%"`)
+	if !(shortcutLine < relaunchLine) {
+		t.Fatalf("OpenDeck relaunch (%d) runs before startup shortcut creation (%d)", relaunchLine, shortcutLine)
+	}
+	if strings.Contains(joined, `start "" "%opendeck_exe%"`) {
+		t.Fatalf(`deploy/deploy.cmd still launches OpenDeck with start "" "%%OPENDECK_EXE%%"`)
+	}
+}
+
 func normalizedSourceLines(source string) []string {
 	source = strings.ReplaceAll(source, "\r\n", "\n")
 	lines := strings.Split(source, "\n")

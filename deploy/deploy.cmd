@@ -57,7 +57,7 @@ powershell -NoProfile -Command "$key = 'HKCU:\Software\Microsoft\Windows\Current
 
 echo == Relaunching ==
 start "" wscript.exe "%DEST%\mutastic-daemon.vbs"
-start "" "%OPENDECK_EXE%"
+explorer.exe "%OPENDECK_EXE%"
 
 echo Deploy complete.
 exit /b 0
