@@ -8,7 +8,6 @@ set "SRC=%~dp0.."
 if not "%~1"=="" set "SRC=%~1"
 set "DEST=C:\Users\dan\code\mutastic-deploy"
 set "STARTUP=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup"
-set "AHK_EXE=C:\Program Files\AutoHotkey\AutoHotkeyU64.exe"
 set "ODPLUGDIR=%APPDATA%\opendeck\plugins\com.danshapiro.mutastic.sdPlugin"
 set "OPENDECK_EXE=C:\Users\dan\AppData\Local\OpenDeck\opendeck.exe"
 
@@ -21,20 +20,10 @@ powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='Au
 echo == Copying files from %SRC% ==
 if not exist "%DEST%" mkdir "%DEST%"
 copy /Y "%SRC%\bin\mutastic.exe" "%DEST%\mutastic.exe" >nul || goto :fail
-copy /Y "%SRC%\ahk\MuteAllMeetings.ahk" "%DEST%\MuteAllMeetings.ahk" >nul || goto :fail
-copy /Y "%SRC%\ahk\SendF24.ahk" "%DEST%\SendF24.ahk" >nul || goto :fail
 copy /Y "%SRC%\deploy\mutastic-daemon.vbs" "%DEST%\mutastic-daemon.vbs" >nul || goto :fail
-copy /Y "%SRC%\deploy\mute-everything.cmd" "%DEST%\mute-everything.cmd" >nul || goto :fail
 
-REM zoom-mute.exe: beep-free Zoom mute toggle invoked by MuteAllMeetings.ahk.
-REM Built at deploy time from deploy\zoom-mute.cs with the in-box .NET csc.
-echo == Building zoom-mute.exe ==
-set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-if not exist "%CSC%" (
-  echo WARNING: csc.exe not found at %CSC% - Zoom falls back to Alt+A sweep
-) else (
-  "%CSC%" /nologo /r:Accessibility.dll "/out:%DEST%\zoom-mute.exe" "%SRC%\deploy\zoom-mute.cs" || goto :fail
-)
+echo == Removing retired meeting-sync files ==
+for %%F in (MuteAllMeetings.ahk SendF24.ahk mute-everything.cmd zoom-mute.exe) do if exist "%DEST%\%%F" del /F "%DEST%\%%F" >nul 2>&1
 
 echo == Installing OpenDeck plugin ==
 if not exist "%ODPLUGDIR%\icons" mkdir "%ODPLUGDIR%\icons"
@@ -61,14 +50,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%DEST%\set-light-key.ps1" |
 
 echo == Replacing startup shortcuts ==
 if exist "%STARTUP%\MuteAllMeetings.lnk" del /F "%STARTUP%\MuteAllMeetings.lnk"
-powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%STARTUP%\MuteAllMeetings.lnk'); $s.TargetPath = '%AHK_EXE%'; $s.Arguments = '%DEST%\MuteAllMeetings.ahk'; $s.WorkingDirectory = '%DEST%'; $s.Save()" || goto :fail
+powershell -NoProfile -Command "$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'; if (Test-Path -LiteralPath $key) { Remove-ItemProperty -LiteralPath $key -Name 'MuteAllMeetings.lnk' -ErrorAction SilentlyContinue }" >nul 2>&1
 powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%STARTUP%\Mutastic Daemon.lnk'); $s.TargetPath = 'C:\Windows\System32\wscript.exe'; $s.Arguments = '"%DEST%\mutastic-daemon.vbs"'; $s.WorkingDirectory = '%DEST%'; $s.Save()" || goto :fail
 powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%STARTUP%\OpenDeck.lnk'); $s.TargetPath = '%OPENDECK_EXE%'; $s.WorkingDirectory = '%LOCALAPPDATA%\OpenDeck'; $s.Save()" || goto :fail
 powershell -NoProfile -Command "$key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder'; if (Test-Path -LiteralPath $key) { Remove-ItemProperty -LiteralPath $key -Name 'Mutastic Daemon.lnk' -ErrorAction SilentlyContinue; if ((Get-Item -LiteralPath $key -ErrorAction Stop).Property -contains 'Mutastic Daemon.lnk') { Write-Error 'StartupApproved still contains Mutastic Daemon.lnk'; exit 1 } }" || goto :fail
 
 echo == Relaunching ==
 start "" wscript.exe "%DEST%\mutastic-daemon.vbs"
-start "" "%AHK_EXE%" "%DEST%\MuteAllMeetings.ahk"
 start "" "%OPENDECK_EXE%"
 
 echo Deploy complete.

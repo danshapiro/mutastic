@@ -12,7 +12,7 @@
 		{
 			"Name": "Mutastic Mute",
 			"UUID": "com.danshapiro.mutastic.mute",
-			"Tooltip": "Toggle mic mute everywhere; icon tracks the true mic state",
+			"Tooltip": "Toggle Yeti X mic mute; icon tracks the true mic state",
 			"Icon": "icons/mutastic-mic",
 			"DisableAutomaticStates": true,
 			"Controllers": ["Keypad"],

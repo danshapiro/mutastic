@@ -142,11 +142,10 @@ echo: 3A 02 03 01 00 09 00 49   <- ACK, light turned off
    `mutastic light temp 2900` → `7000` in ~228 K steps at fixed brightness
    and watch where visible change stops, to confirm the 19-step clamp
    (byte 0x12) on this unit. (Pre-existing TODO, still open.)
-2. **Real pedal press:** press the LEFT pedal (F13) and CENTER pedal (F14)
-   and confirm both are consumed with no light or mute action; confirm the
-   RIGHT pedal (F15) still behaves as Winpepper push-to-talk. Separately
-   confirm the physical Yeti button/F24 path and Stream Deck mute action
-   still perform the active full-mute flow.
+2. **Real pedal press:** press the RIGHT pedal (F15) to confirm it still behaves
+   as Winpepper push-to-talk (LEFT F13 and CENTER F14 are unbound in Mutastic).
+   Separately confirm the physical Yeti button and Stream Deck mute action
+   toggle the hardware mic mute as expected.
 3. **Knob broadcast + panel-off capture:** touch the physical knob while
    the daemon runs, then check the log for `light: frame` lines to finally
    capture a broadcast transcript (expected: CCT-shaped 8-byte frames).

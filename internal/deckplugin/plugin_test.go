@@ -7,7 +7,6 @@ import (
 	"io"
 	"log"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -130,18 +129,6 @@ func (f *fakeDaemon) call(i int) string {
 	return f.calls[i]
 }
 
-// fakeInjector mirrors internal/daemon/daemon_test.go's fakeInjector:
-// counts calls, returns err.
-type fakeInjector struct {
-	calls atomic.Int32
-	err   error
-}
-
-func (f *fakeInjector) Inject() error {
-	f.calls.Add(1)
-	return f.err
-}
-
 func TestDesiredState(t *testing.T) {
 	tests := []struct {
 		reply string
@@ -165,7 +152,7 @@ func TestDesiredState(t *testing.T) {
 func TestWillAppearPushesKnownState(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "muted"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame))
 	if got := conn.writeCount(); got != 1 {
 		t.Fatalf("writes = %d, want 1 setState after willAppear", got)
@@ -179,7 +166,7 @@ func TestWillAppearPushesKnownState(t *testing.T) {
 func TestWillAppearUnknownStatusPushesNothing(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "unknown"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame))
 	if got := conn.writeCount(); got != 0 {
 		t.Fatalf("writes = %d, want 0: unknown state must leave the icon alone", got)
@@ -189,7 +176,7 @@ func TestWillAppearUnknownStatusPushesNothing(t *testing.T) {
 func TestSecondInstanceGetsStateOnAppear(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "muted"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame))
 	p.HandleMessage(frameFor("willAppear", "sd-X.Other.Keypad.2.0"))
 	if got := conn.writeCount(); got != 2 {
@@ -204,7 +191,7 @@ func TestSecondInstanceGetsStateOnAppear(t *testing.T) {
 func TestWillAppearChangedStatePushesToAllVisible(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "unmuted"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame)) // A appears, establishes state 0
 	base := conn.writeCount()
 
@@ -232,7 +219,7 @@ func TestWillAppearChangedStatePushesToAllVisible(t *testing.T) {
 func TestPollOncePushesOnlyOnChange(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "unmuted"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame)) // pushes state 0
 	base := conn.writeCount()
 
@@ -260,7 +247,7 @@ func TestPollOncePushesOnlyOnChange(t *testing.T) {
 func TestPollOnceUnreachableDaemonLeavesIcon(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "muted"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame))
 	base := conn.writeCount()
 	fd.setErr(fmt.Errorf("no reply from daemon"))
@@ -274,7 +261,7 @@ func TestPollOnceUnreachableDaemonLeavesIcon(t *testing.T) {
 func TestPollOnceSkipsWhenNothingVisible(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "muted"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.PollOnce()
 	if got := fd.callCount(); got != 0 {
 		t.Fatalf("daemon calls = %d, want 0: no visible instance means no polling", got)
@@ -284,7 +271,7 @@ func TestPollOnceSkipsWhenNothingVisible(t *testing.T) {
 func TestWillDisappearStopsPushes(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "unmuted"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame))
 	p.HandleMessage(frameFor("willDisappear", "sd-X.Default.Keypad.5.0"))
 	base := conn.writeCount()
@@ -298,7 +285,7 @@ func TestWillDisappearStopsPushes(t *testing.T) {
 func TestUnknownEventsAreIgnored(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	// titleParametersDidChange follows every willAppear; garbage must not crash.
 	p.HandleMessage([]byte(`{"event":"titleParametersDidChange","context":"sd-X.Default.Keypad.5.0","payload":{}}`))
 	p.HandleMessage([]byte(`not json at all`))
@@ -307,11 +294,10 @@ func TestUnknownEventsAreIgnored(t *testing.T) {
 	}
 }
 
-func TestKeyDownTogglesAndInjects(t *testing.T) {
+func TestKeyDownTogglesAndUpdatesIcon(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "unmuted", "toggle": "muted"}}
-	inj := &fakeInjector{}
-	p := New(conn, fd, inj, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame)) // establishes state 0
 	base := conn.writeCount()
 
@@ -319,9 +305,6 @@ func TestKeyDownTogglesAndInjects(t *testing.T) {
 
 	if got := fd.call(fd.callCount() - 1); got != "toggle" {
 		t.Fatalf("last daemon command = %q, want toggle", got)
-	}
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("injections = %d, want exactly 1 F24 sweep per keyDown", got)
 	}
 	// The toggle reply IS the new state: the icon updates immediately,
 	// without waiting for the next poll.
@@ -334,38 +317,9 @@ func TestKeyDownTogglesAndInjects(t *testing.T) {
 	}
 }
 
-func TestKeyDownInjectsEvenWhenDaemonDown(t *testing.T) {
-	// mute-everything.cmd runs its two lines unconditionally (not &&);
-	// the plugin mirrors that: a dead daemon must not stop the app sweep.
-	conn := newFakeConn()
-	fd := &fakeDaemon{replies: map[string]string{}}
-	fd.setErr(errors.New("no reply from daemon"))
-	inj := &fakeInjector{}
-	p := New(conn, fd, inj, testLogger())
-	p.HandleMessage(frameFor("keyDown", "sd-X.Default.Keypad.5.0"))
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("injections = %d, want 1 even with the daemon down", got)
-	}
-	if got := conn.writeCount(); got != 0 {
-		t.Fatalf("writes = %d, want 0: no state to show", got)
-	}
-}
-
-func TestKeyDownNilInjectorStillToggles(t *testing.T) {
-	// Non-Windows: newKeyInjector() returns nil. The daemon toggle must
-	// still run; only the F24 sweep is skipped.
-	conn := newFakeConn()
-	fd := &fakeDaemon{replies: map[string]string{"toggle": "muted"}}
-	p := New(conn, fd, nil, testLogger())
-	p.HandleMessage(frameFor("keyDown", "sd-X.Default.Keypad.5.0"))
-	if got := fd.callCount(); got != 1 || fd.call(0) != "toggle" {
-		t.Fatalf("daemon calls = %d, want exactly one toggle call", got)
-	}
-}
-
 func TestRunSendsRegisterFirst(t *testing.T) {
 	conn := newFakeConn()
-	p := New(conn, &fakeDaemon{replies: map[string]string{}}, nil, testLogger())
+	p := New(conn, &fakeDaemon{replies: map[string]string{}}, testLogger())
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- p.Run(ctx, "registerPlugin", "com.danshapiro.mutastic.sdPlugin") }()
@@ -384,7 +338,7 @@ func TestRunSendsRegisterFirst(t *testing.T) {
 
 func TestRunReturnsNilOnSocketClose(t *testing.T) {
 	conn := newFakeConn()
-	p := New(conn, &fakeDaemon{replies: map[string]string{}}, nil, testLogger())
+	p := New(conn, &fakeDaemon{replies: map[string]string{}}, testLogger())
 	conn.readErr <- errors.New("connection closed by OpenDeck")
 	if err := p.Run(context.Background(), "registerPlugin", "x.sdPlugin"); err != nil {
 		t.Fatalf("Run = %v, want nil: a closed socket is the normal end of life", err)
@@ -398,7 +352,7 @@ func TestRunHandlesEventsAndPolls(t *testing.T) {
 
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "muted"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	done := make(chan error, 1)
 	go func() { done <- p.Run(context.Background(), "registerPlugin", "com.danshapiro.mutastic.sdPlugin") }()
 
@@ -461,7 +415,7 @@ func TestLightAnyOn(t *testing.T) {
 func TestLightWillAppearProbesLightStatus(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"light status": "COM4 desk-right: on 30% 2900K"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(lightWillAppearFrame))
 	if got := fd.call(0); got != "light status" {
 		t.Fatalf("willAppear probe = %q, want %q", got, "light status")
@@ -472,11 +426,10 @@ func TestLightWillAppearProbesLightStatus(t *testing.T) {
 	}
 }
 
-func TestLightKeyDownSendsLightToggleAndNeverInjects(t *testing.T) {
+func TestLightKeyDownSendsLightToggle(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"light status": "COM4: off", "light toggle": "COM4: on 30% 2900K"}}
-	inj := &fakeInjector{}
-	p := New(conn, fd, inj, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(lightWillAppearFrame)) // probe pushes state 0
 	base := conn.writeCount()
 
@@ -484,9 +437,6 @@ func TestLightKeyDownSendsLightToggleAndNeverInjects(t *testing.T) {
 
 	if got := fd.call(fd.callCount() - 1); got != "light toggle" {
 		t.Fatalf("keyDown daemon command = %q, want %q", got, "light toggle")
-	}
-	if n := inj.calls.Load(); n != 0 {
-		t.Fatalf("F24 injections = %d, want 0 (lights have nothing to do with meetings)", n)
 	}
 	// The toggle reply is the NEW fleet state: icon updates immediately.
 	want := `{"event":"setState","context":"sd-X.Default.Keypad.2.0","payload":{"state":1}}`
@@ -498,8 +448,7 @@ func TestLightKeyDownSendsLightToggleAndNeverInjects(t *testing.T) {
 func TestMuteKeyDownRoutingUnchanged(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "unmuted", "toggle": "muted"}}
-	inj := &fakeInjector{}
-	p := New(conn, fd, inj, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame))
 
 	p.HandleMessage(frameFor("keyDown", "sd-X.Default.Keypad.5.0"))
@@ -507,15 +456,12 @@ func TestMuteKeyDownRoutingUnchanged(t *testing.T) {
 	if got := fd.call(fd.callCount() - 1); got != "toggle" {
 		t.Fatalf("keyDown daemon command = %q, want %q (mute must not speak light verbs)", got, "toggle")
 	}
-	if n := inj.calls.Load(); n != 1 {
-		t.Fatalf("F24 injections = %d, want exactly 1", n)
-	}
 }
 
 func TestPollOncePollsPerVisibleAction(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "unmuted", "light status": "COM4: off"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 
 	// Only a mute key visible: the tick sends ONLY the mic status.
 	p.HandleMessage([]byte(willAppearFrame))
@@ -543,7 +489,7 @@ func TestPollOncePollsPerVisibleAction(t *testing.T) {
 func TestLightPollPushesOnlyOnChange(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"light status": "COM4: off"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(lightWillAppearFrame)) // probe pushes state 0
 	base := conn.writeCount()
 
@@ -571,7 +517,7 @@ func TestLightPollPushesOnlyOnChange(t *testing.T) {
 func TestLightPollUnknownOrUnreachableHoldsState(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"light status": "COM4: on 30% 2900K"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(lightWillAppearFrame)) // probe pushes state 1
 	base := conn.writeCount()
 
@@ -591,7 +537,7 @@ func TestLightPollUnknownOrUnreachableHoldsState(t *testing.T) {
 func TestActionsDoNotCrossContaminate(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{"status": "unmuted", "light status": "COM4: off"}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage([]byte(willAppearFrame))      // mute key: state 0 pushed
 	p.HandleMessage([]byte(lightWillAppearFrame)) // light key: state 0 pushed
 	base := conn.writeCount()
@@ -622,7 +568,7 @@ func TestActionsDoNotCrossContaminate(t *testing.T) {
 func TestUnknownActionEventsAreIgnored(t *testing.T) {
 	conn := newFakeConn()
 	fd := &fakeDaemon{replies: map[string]string{}}
-	p := New(conn, fd, nil, testLogger())
+	p := New(conn, fd, testLogger())
 	p.HandleMessage(frameForAction("willAppear", "com.danshapiro.mutastic.nonesuch", "sd-X.Default.Keypad.1.0"))
 	p.HandleMessage(frameForAction("keyDown", "com.danshapiro.mutastic.nonesuch", "sd-X.Default.Keypad.1.0"))
 	if got := conn.writeCount(); got != 0 {

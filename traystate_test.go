@@ -203,100 +203,67 @@ func TestStdlibLogBridgesToJSONL(t *testing.T) {
 	}
 }
 
-// TestTrayMuteConditionalVerb pins the premise -> conditional-verb mapping
-// (R6-F2): the click's ONE daemon call names the ABSOLUTE action the label
-// displays, premised on the state the label targets FROM - armed unmuted
-// (label "Mute") asks "mute-if unmuted", armed muted (label "Unmute") asks
-// "unmute-if muted". Indefinite premises have no truthful direction; they
-// map to the mute-if form only as a placeholder - muteClick declines them
-// BEFORE asking and never sends the result to the daemon.
-func TestTrayMuteConditionalVerb(t *testing.T) {
-	if got := trayMuteConditionalVerb(trayStateUnmuted); got != "mute-if unmuted" {
-		t.Errorf("trayMuteConditionalVerb(unmuted) = %q, want %q", got, "mute-if unmuted")
+// TestTrayMuteVerb pins the premise -> absolute-verb mapping: the click's
+// daemon call names the absolute action the label displays — armed unmuted
+// (label "Mute") asks "mute", armed muted (label "Unmute") asks "unmute".
+func TestTrayMuteVerb(t *testing.T) {
+	if got := trayMuteVerb(trayStateUnmuted); got != "mute" {
+		t.Errorf("trayMuteVerb(unmuted) = %q, want %q", got, "mute")
 	}
-	if got := trayMuteConditionalVerb(trayStateMuted); got != "unmute-if muted" {
-		t.Errorf("trayMuteConditionalVerb(muted) = %q, want %q", got, "unmute-if muted")
+	if got := trayMuteVerb(trayStateMuted); got != "unmute" {
+		t.Errorf("trayMuteVerb(muted) = %q, want %q", got, "unmute")
 	}
 }
 
-// TestMuteClickRevalidates pins the action-time premise re-check of the
-// dynamic Mute/Unmute item in its ATOMIC form (R6-F2): the click fires ONE
-// conditional daemon verb (premise and action in a single serveUDP step -
-// the separate probe->verb pair's hardware-event double-sweep window is
-// gone) and the tray performs no sweep of its own (the daemon-side inject
-// covers it; the old tray-side inject request is removed from this path).
-// The R3-F2 FINAL RULE (superseding r2's sweep-on-flip ruling) carries
-// over daemon-side: a "flipped <state>" reply means the label's target is
-// already true (or unknown), and the flip's cause is unknowable per click
-// - made by a sweeping path (physical/tray/deck, the frequent case) the
-// apps were already carried and sweeping again would UNDO them; made by a
-// mic-only path (panel/CLI) the apps were never moved. The refusal keeps
-// the sweeping-path case correct, so a flip runs NO verb and NO sweep -
-// the (b) app desync is the deliberate documented limitation with the
-// manual resync as its recovery. Declines get one WARN (a failed
-// click is an ERROR) and an immediate refresh so the redrawn truthful verb
-// does not wait for the next poll.
+// TestMuteClickRevalidates pins muteClick's validation and reply regimes:
+// armed Mute sends "mute" (expects "muted"), armed Unmute sends "unmute"
+// (expects "unmuted"), transport/daemon errors log ERROR, unexpected replies
+// log WARN, and unarmed or live-row verify mismatches decline without calling
+// the daemon (refresh only, one WARN).
 func TestMuteClickRevalidates(t *testing.T) {
 	armedMute := trayMuteSnapshot{Title: "Mute", Armed: trayStateUnmuted}
 	armedUnmute := trayMuteSnapshot{Title: "Unmute", Armed: trayStateMuted}
 	verifyOK := func(trayMuteSnapshot) bool { return true }
 
-	// ok: the premise matched, the daemon ran the absolute verb AND the
-	// F24 sweep in the same step. ONE ask + refresh, one INFO.
 	matchingMute := &traySpy{script: map[string]scriptOutcome{
-		"mute-if unmuted": {reply: "ok"},
+		"mute": {reply: "muted"},
 	}}
 	levelsMute := &levelRecorder{}
 	aMute := matchingMute.actions()
 	aMute.logger = slog.New(levelsMute)
 	aMute.muteClick(armedMute, verifyOK)
-	if got := matchingMute.order(); got != "ask:mute-if unmuted,refresh" {
-		t.Fatalf("muteClick armed Mute with a matching premise = %q, want %q", got, "ask:mute-if unmuted,refresh")
+	if got := matchingMute.order(); got != "ask:mute,refresh" {
+		t.Fatalf("muteClick armed Mute = %q, want %q", got, "ask:mute,refresh")
 	}
 	if len(levelsMute.levels) != 1 || levelsMute.levels[0] != slog.LevelInfo {
 		t.Fatalf("muteClick ok path levels = %v, want [INFO]", levelsMute.levels)
 	}
 
 	matchingUnmute := &traySpy{script: map[string]scriptOutcome{
-		"unmute-if muted": {reply: "ok"},
+		"unmute": {reply: "unmuted"},
 	}}
 	matchingUnmute.actions().muteClick(armedUnmute, verifyOK)
-	if got := matchingUnmute.order(); got != "ask:unmute-if muted,refresh" {
-		t.Fatalf("muteClick armed Unmute with a matching premise = %q, want %q", got, "ask:unmute-if muted,refresh")
+	if got := matchingUnmute.order(); got != "ask:unmute,refresh" {
+		t.Fatalf("muteClick armed Unmute = %q, want %q", got, "ask:unmute,refresh")
 	}
 
-	// Flipped premises (R3-F2): the daemon found the mic already at the
-	// label's TARGET state (or unknown), so NO mic verb fired and NO
-	// sweep ran daemon-side. Spy order ask:<conditional>,refresh plus
-	// exactly one WARN. Pinned for BOTH flip directions and the unknown
-	// shape.
-	flips := []struct {
-		name    string
-		snap    trayMuteSnapshot
-		cmd     string
-		outcome scriptOutcome
-	}{
-		{"flipped premise: armed Mute, daemon already muted (label's target already true)", armedMute, "mute-if unmuted", scriptOutcome{reply: "flipped muted"}},
-		{"flipped premise: armed Unmute, daemon already unmuted (label's target already true)", armedUnmute, "unmute-if muted", scriptOutcome{reply: "flipped unmuted"}},
-		{"unknown premise at the daemon (no truthful direction exists)", armedMute, "mute-if unmuted", scriptOutcome{reply: "flipped unknown"}},
+	// Unexpected non-error reply: one ask + refresh, logged at WARN.
+	unexpected := &traySpy{script: map[string]scriptOutcome{
+		"mute": {reply: "unknown"},
+	}}
+	levelsUnexpected := &levelRecorder{}
+	aUnexpected := unexpected.actions()
+	aUnexpected.logger = slog.New(levelsUnexpected)
+	aUnexpected.muteClick(armedMute, verifyOK)
+	if got := unexpected.order(); got != "ask:mute,refresh" {
+		t.Fatalf("muteClick with unexpected reply = %q, want %q", got, "ask:mute,refresh")
 	}
-	for _, c := range flips {
-		levels := &levelRecorder{}
-		spy := &traySpy{script: map[string]scriptOutcome{c.cmd: c.outcome}}
-		a := spy.actions()
-		a.logger = slog.New(levels)
-		a.muteClick(c.snap, verifyOK)
-		if got := spy.order(); got != "ask:"+c.cmd+",refresh" {
-			t.Fatalf("muteClick with %s = %q, want %q (one conditional ask, then refresh; nothing else ran)", c.name, got, "ask:"+c.cmd+",refresh")
-		}
-		if len(levels.levels) != 1 || levels.levels[0] != slog.LevelWarn {
-			t.Fatalf("muteClick with %s levels = %v, want [WARN] (a flipped premise-check is not an error)", c.name, levels.levels)
-		}
+	if len(levelsUnexpected.levels) != 1 || levelsUnexpected.levels[0] != slog.LevelWarn {
+		t.Fatalf("muteClick unexpected reply levels = %v, want [WARN]", levelsUnexpected.levels)
 	}
 
 	// Failure shapes - a dead daemon (transport error) or an
-	// error:-prefixed reply (verb/inject failed daemon-side): one ask +
-	// refresh, logged at ERROR.
+	// error:-prefixed reply: one ask + refresh, logged at ERROR.
 	failures := []struct {
 		name    string
 		outcome scriptOutcome
@@ -306,12 +273,12 @@ func TestMuteClickRevalidates(t *testing.T) {
 	}
 	for _, c := range failures {
 		levels := &levelRecorder{}
-		spy := &traySpy{script: map[string]scriptOutcome{"mute-if unmuted": c.outcome}}
+		spy := &traySpy{script: map[string]scriptOutcome{"mute": c.outcome}}
 		a := spy.actions()
 		a.logger = slog.New(levels)
 		a.muteClick(armedMute, verifyOK)
-		if got := spy.order(); got != "ask:mute-if unmuted,refresh" {
-			t.Fatalf("muteClick with %s = %q, want %q (one conditional ask, then refresh)", c.name, got, "ask:mute-if unmuted,refresh")
+		if got := spy.order(); got != "ask:mute,refresh" {
+			t.Fatalf("muteClick with %s = %q, want %q (one ask, then refresh)", c.name, got, "ask:mute,refresh")
 		}
 		if len(levels.levels) != 1 || levels.levels[0] != slog.LevelError {
 			t.Fatalf("muteClick with %s levels = %v, want [ERROR]", c.name, levels.levels)
@@ -348,31 +315,26 @@ func TestMuteClickRevalidates(t *testing.T) {
 	}
 }
 
-// TestMuteClickSingleFlight pins the R2-F2 guard: clicks run on their own
-// goroutines, and a second click arriving while one is still in flight -
-// here, parked inside its conditional-verb call - is DROPPED with exactly
-// one WARN, yielding ONE full spy sequence, not a doubled verb/sweep; and
-// the guard releases at the end, so a later click runs the full sequence
-// again.
+// TestMuteClickSingleFlight pins the single-flight guard: clicks run on
+// their own goroutines, and a second click arriving while one is still in
+// flight is dropped with exactly one WARN, yielding ONE full spy sequence;
+// and the guard releases at the end, so a later click runs normally.
 func TestMuteClickSingleFlight(t *testing.T) {
 	armedMute := trayMuteSnapshot{Title: "Mute", Armed: trayStateUnmuted}
 	verifyOK := func(trayMuteSnapshot) bool { return true }
 	spy := &traySpy{script: map[string]scriptOutcome{
-		"mute-if unmuted": {reply: "ok"},
+		"mute": {reply: "muted"},
 	}}
 	levels := &levelRecorder{}
 	a := spy.actions()
 	a.logger = slog.New(levels)
 
-	// The first conditional-verb call parks until released, so the second
-	// click below provably enters muteClick while the first still holds
-	// the guard.
 	baseAsk := a.ask
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
 	a.ask = func(cmd string) (string, error) {
-		if cmd == "mute-if unmuted" {
+		if cmd == "mute" {
 			once.Do(func() { close(entered); <-release })
 		}
 		return baseAsk(cmd)
@@ -389,13 +351,10 @@ func TestMuteClickSingleFlight(t *testing.T) {
 	}
 	close(release)
 	<-first
-	want := "ask:mute-if unmuted,refresh"
+	want := "ask:mute,refresh"
 	if got := spy.order(); got != want {
 		t.Fatalf("two overlapping clicks = %q, want exactly ONE full sequence %q", got, want)
 	}
-	// Exactly one record is the dropped click's WARN (it is logged while the
-	// first click is parked, so it lands FIRST); the second is the first
-	// click's own success INFO - no second verb, no doubled sweep.
 	if len(levels.levels) != 2 || levels.levels[0] != slog.LevelWarn || levels.levels[1] != slog.LevelInfo {
 		t.Fatalf("levels = %v, want [WARN INFO] (the dropped click, then the in-flight click's success)", levels.levels)
 	}
@@ -407,62 +366,30 @@ func TestMuteClickSingleFlight(t *testing.T) {
 	}
 }
 
-// TestMuteClickActsOnlyOnTheCapturedSnapshot pins the R11-F1 capture
-// boundary: the {title, armed} pair the click acts on is EXACTLY the
-// snapshot the native callback captured synchronously at dispatch time
-// (muteClick takes it BY VALUE and has no re-load path - the pre-round-11
-// goroutine-then-load glue is gone, so a mid-flight refresh store can
-// never swap the premise under an in-flight click). Stale snapshots are
-// injected DIRECTLY at this boundary below, and every divergence from the
-// captured premise - the native row's, or the daemon's - is a refusal,
-// never the opposite action.
+// TestMuteClickActsOnlyOnTheCapturedSnapshot pins the capture boundary:
+// the {title, armed} pair the click acts on is EXACTLY the snapshot the
+// native callback captured synchronously at dispatch time, and a refresh
+// repaint before verify refuses without reaching the daemon.
 func TestMuteClickActsOnlyOnTheCapturedSnapshot(t *testing.T) {
-	verifyOK := func(trayMuteSnapshot) bool { return true }
-	// The verify runs on the passed snapshot BIT-FOR-BIT: the title the
-	// native row is re-checked against IS the captured title (a refresh
-	// that repainted after the capture then fails the gate; the old
-	// goroutine-load glue would have verified the NEW paint against the
-	// NEW premise and gone on to fire).
 	captured := trayMuteSnapshot{Title: "Mute", Armed: trayStateUnmuted}
 	var gotSnaps []trayMuteSnapshot
 	spy := &traySpy{script: map[string]scriptOutcome{
-		"mute-if unmuted": {reply: "ok"},
+		"mute": {reply: "muted"},
 	}}
 	spy.actions().muteClick(captured, func(s trayMuteSnapshot) bool { gotSnaps = append(gotSnaps, s); return true })
-	if got := spy.order(); got != "ask:mute-if unmuted,refresh" {
-		t.Fatalf("muteClick with a matching premise = %q, want %q", got, "ask:mute-if unmuted,refresh")
+	if got := spy.order(); got != "ask:mute,refresh" {
+		t.Fatalf("muteClick with matching verify = %q, want %q", got, "ask:mute,refresh")
 	}
 	if len(gotSnaps) != 1 || gotSnaps[0] != captured {
-		t.Fatalf("verify observed %v, want exactly [%+v] (the captured snapshot by value, unstaleable)", gotSnaps, captured)
+		t.Fatalf("verify observed %v, want exactly [%+v] (the captured snapshot by value)", gotSnaps, captured)
 	}
 
-	// Stale capture vs a daemon-state flip (the R11-F1 hazard's terminal
-	// layer): the click was captured when the label read Mute (premise
-	// unmuted), the mic has since flipped to muted, and the native row
-	// still verifies (title/enablement not yet repainted in this
-	// window). The daemon's atomically-checked premise refuses -
-	// "flipped muted" - and NOTHING runs: no verb, no sweep, one WARN +
-	// refresh.
+	// Stale capture vs a refresh repaint: the native row no longer shows the
+	// captured title/enablement - verify declines and the click never
+	// reaches the daemon at all.
 	levels := &levelRecorder{}
-	stale := &traySpy{script: map[string]scriptOutcome{
-		"mute-if unmuted": {reply: "flipped muted"},
-	}}
-	a := stale.actions()
-	a.logger = slog.New(levels)
-	a.muteClick(captured, verifyOK)
-	if got := stale.order(); got != "ask:mute-if unmuted,refresh" {
-		t.Fatalf("stale-captured click against a flipped daemon = %q, want %q (one conditional ask, refusal, refresh - nothing else ran)", got, "ask:mute-if unmuted,refresh")
-	}
-	if len(levels.levels) != 1 || levels.levels[0] != slog.LevelWarn {
-		t.Fatalf("stale-captured click levels = %v, want [WARN] (a refusal, not an error)", levels.levels)
-	}
-
-	// Stale capture vs a refresh repaint (the hazard's first layer): the
-	// native row no longer shows the captured title/enablement - the
-	// verify declines and the click never reaches the daemon at all.
-	levels = &levelRecorder{}
 	repainted := &traySpy{}
-	a = repainted.actions()
+	a := repainted.actions()
 	a.logger = slog.New(levels)
 	a.muteClick(captured, func(s trayMuteSnapshot) bool { return false })
 	if got := repainted.order(); got != "refresh" {
@@ -626,7 +553,7 @@ func (r *levelRecorder) WithGroup(string) slog.Handler      { return r }
 
 // TestLogSeverityClassifiesFailures pins ERROR for failed daemon actions —
 // including the per-line fleet shape the old prefix check missed and the
-// conditional mute verb's transport/reply failure shapes.
+// mute verb's transport/reply failure shapes.
 func TestLogSeverityClassifiesFailures(t *testing.T) {
 	levels := &levelRecorder{}
 	a := &trayActions{

@@ -55,22 +55,12 @@ type DaemonClient interface {
 	Command(cmd string) (string, error)
 }
 
-// Injector delivers one synthetic F24 keystroke. Structurally identical
-// to daemon.KeyInjector so package main's newKeyInjector() satisfies it;
-// redeclared here to keep this brick free of daemon imports.
-type Injector interface {
-	Inject() error
-}
-
 // actionSpec is one action's behavior table: the daemon commands it
-// speaks, how its replies map to state indices, and whether a key
-// press also injects F24 (the mute action's meeting-app sweep; never
-// for lights).
+// speaks and how its replies map to state indices.
 type actionSpec struct {
-	statusCmd     string
-	toggleCmd     string
-	replyToState  func(string) (int, bool)
-	injectOnPress bool
+	statusCmd    string
+	toggleCmd    string
+	replyToState func(string) (int, bool)
 }
 
 // actionState is one action's worth of runtime state — exactly what
@@ -89,29 +79,26 @@ type actionState struct {
 type Plugin struct {
 	conn   Conn
 	daemon DaemonClient
-	inject Injector // may be nil (non-Windows): mute keyDown skips the F24 sweep
 	logger *log.Logger
 
 	actions map[string]*actionState // action UUID -> that action's state
 }
 
-// New builds a Plugin serving both actions. inject may be nil (no key
-// injection on this platform); logger must not be nil (tests pass
-// log.New(io.Discard,"",0)).
-func New(conn Conn, daemonClient DaemonClient, inject Injector, logger *log.Logger) *Plugin {
+// New builds a Plugin serving both actions. logger must not be nil (tests
+// pass log.New(io.Discard,"",0)).
+func New(conn Conn, daemonClient DaemonClient, logger *log.Logger) *Plugin {
 	return &Plugin{
 		conn:   conn,
 		daemon: daemonClient,
-		inject: inject,
 		logger: logger,
 		actions: map[string]*actionState{
 			actionMute: {
-				spec:      actionSpec{statusCmd: "status", toggleCmd: "toggle", replyToState: desiredState, injectOnPress: true},
+				spec:      actionSpec{statusCmd: "status", toggleCmd: "toggle", replyToState: desiredState},
 				visible:   make(map[string]bool),
 				lastKnown: -1,
 			},
 			actionLight: {
-				spec:      actionSpec{statusCmd: "light status", toggleCmd: "light toggle", replyToState: lightAnyOn, injectOnPress: false},
+				spec:      actionSpec{statusCmd: "light status", toggleCmd: "light toggle", replyToState: lightAnyOn},
 				visible:   make(map[string]bool),
 				lastKnown: -1,
 			},
@@ -285,33 +272,18 @@ func (p *Plugin) sendSetState(ctx string, state int) {
 }
 
 // handleKeyDown routes a key press to its action: send the action's
-// toggle command, update the icon from the reply (the toggle reply IS
-// the new state — don't wait a tick), and — for the mute action only —
-// inject exactly one F24 for the meeting-app sweep. Each half runs even
-// if the other fails. LOOP HAZARD: never inject F24 in reaction to a
-// state change or the daemon's own injection — F24 must only ever mean
-// "sweep the meeting apps once for this key press". The light action
-// never injects: lights have nothing to do with meetings.
+// toggle command and update the icon from the reply (the toggle reply IS
+// the new state — don't wait a tick).
 func (p *Plugin) handleKeyDown(ev Event, st *actionState) {
 	reply, err := p.daemon.Command(st.spec.toggleCmd)
 	if err != nil {
 		p.logger.Printf("keyDown %s: %s failed: %v", ev.Context, st.spec.toggleCmd, err)
-	} else {
-		p.logger.Printf("keyDown %s: %s -> %q", ev.Context, st.spec.toggleCmd, reply)
-		if s, ok := st.spec.replyToState(reply); ok && s != st.lastKnown {
-			st.lastKnown = s
-			p.pushAll(st)
-		}
-	}
-	if !st.spec.injectOnPress {
 		return
 	}
-	if p.inject == nil {
-		p.logger.Printf("keyDown %s: no key injector on this platform, skipping F24 sweep", ev.Context)
-	} else if err := p.inject.Inject(); err != nil {
-		p.logger.Printf("keyDown %s: F24 inject failed: %v", ev.Context, err)
-	} else {
-		p.logger.Printf("keyDown %s: injected F24 app sweep", ev.Context)
+	p.logger.Printf("keyDown %s: %s -> %q", ev.Context, st.spec.toggleCmd, reply)
+	if s, ok := st.spec.replyToState(reply); ok && s != st.lastKnown {
+		st.lastKnown = s
+		p.pushAll(st)
 	}
 }
 

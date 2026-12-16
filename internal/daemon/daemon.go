@@ -39,7 +39,6 @@ type Daemon struct {
 	Track  Tracker
 	Logger *log.Logger
 	Light  CommandHandler // nil when no light support is wired in
-	Inject KeyInjector    // nil when no key injection is wired in (non-Windows builds)
 	// Shutdown requests daemon termination (production wires Run's ctx
 	// cancel). serveUDP invokes it only AFTER the "shutting down" reply is
 	// on the wire, so the Quit command always gets its ack. Nil: the
@@ -47,24 +46,12 @@ type Daemon struct {
 	Shutdown func()
 
 	// opMu serializes every mute-state compound operation across the two
-	// goroutines that can move the mic or the tracked state (R7-F1): the
-	// serveUDP goroutine's verbs (conditional: premise read -> HID write
-	// -> tracker update -> F24 sweep; plain: read/write -> tracker set)
-	// and the session goroutine's event handling (tracker Apply -> F24
-	// sweep) each hold it for the FULL compound, so a physical 0x21 press
-	// can never interleave between a matched conditional verb's premise
-	// read and its tracker update - the pre-R7-F1 straddle, where the
-	// event flipped the tracked state AND swept while the already-matched
-	// verb, past its premise read, swept again: one real transition, two
-	// sweeps (apps end toggled twice = desynced from the mic). R9-F1 adds
-	// Run's session bind point to the same compound rule: the device
-	// publication AND the tracker reset are one atomic opMu step
-	// (bindDevice), so a conditional verb can never act on the NEW device
-	// under the OLD session's premise. Lock order is uniform: opMu ->
-	// (d.mu | Track.mu).
+	// goroutines that can move the mic or the tracked state: the serveUDP
+	// goroutine's verbs (toggle/mute/unmute) and the session goroutine's
+	// event handling (tracker Apply/Reset), plus Run's session bind point
+	// (bindDevice: device publication and tracker reset in one atomic step).
+	// Lock order is uniform: opMu -> (d.mu | Track.mu).
 	opMu sync.Mutex
-
-	gate injectGate // debounces physical mute-button injections; session goroutine only (additionally opMu-covered)
 
 	// lastStatusReply is the reply of the last LOGGED "status" command,
 	// used by logCommand to suppress repeated identical status lines.
@@ -128,16 +115,9 @@ func (d *Daemon) WriteReport(report []byte) error {
 
 // HandleCommand executes one UDP text command and returns the reply.
 // Mic replies are exactly: "muted", "unmuted", "unknown", or
-// "error: <reason>"; the atomic conditional mic verbs "mute-if unmuted"
-// / "unmute-if muted" (ONLY these two opposite-state forms exist -
-// R11-F4; same-state combinations are rejected at parse like any other
-// malformed shape, R6-F2)
-// reply "ok" (premise matched: the absolute verb AND one F24 meeting-app
-// sweep ran in this same step), "flipped muted|unmuted" or "flipped
-// unknown" (premise failed: NO verb, NO inject), or "error: <reason>".
-// Commands starting with "light" are delegated to d.Light, whose replies
-// are the light's status strings ("on 64% 4950K", "off", "unknown") or
-// "error: <reason>".
+// "error: <reason>". Commands starting with "light" are delegated to
+// d.Light, whose replies are the light's status strings ("on 64% 4950K",
+// "off", "unknown") or "error: <reason>".
 func (d *Daemon) HandleCommand(cmd string) string {
 	if rest, ok := strings.CutPrefix(cmd, "light"); ok && (rest == "" || rest[0] == ' ' || rest[0] == '@') {
 		if d.Light == nil {
@@ -170,83 +150,12 @@ func (d *Daemon) HandleCommand(cmd string) string {
 		}
 		return "shutting down"
 	default:
-		if targetMuted, expectMuted, ok := proto.ParseConditionalMute(cmd); ok {
-			return d.conditionalMute(targetMuted, expectMuted)
-		}
 		return "error: unknown command"
 	}
 }
 
-// conditionalMute performs one ATOMIC conditional mic verb (R6-F2): the
-// premise check AND the action happen inside this single serveUDP step,
-// so a mic-state flip can no longer slip in between a separate status
-// probe datagram and the verb datagram (the old tray probe->verb pair
-// re-created the R3-F2 double-sweep window the probe gate was meant to
-// close). R7-F1 extends that atomicity across goroutines: the full
-// compound (premise read -> HID write -> tracker update -> sweep) runs
-// under d.opMu, and the session goroutine's event compound (tracker Apply
-// -> sweep) holds the same mutex, so a physical 0x21 press can no longer
-// straddle the verb's stretch either (one real transition, one sweep,
-// whichever side serializes first). If the tracker's current state does
-// not equal the expected premise - INCLUDING unknown - nothing runs (no
-// HID write, no inject) and the reply is "flipped <current>"; that IS the
-// tray's precision-amendment refusal, daemon-side. On a match the
-// absolute verb is written and one F24 meeting-app sweep is injected in
-// the same step.
-//
-// The injection deliberately bypasses d.gate: that debounce exists only
-// for physical 0x21-button chatter on the session goroutine, is not safe
-// for concurrent use, and must never swallow a deliberate verb-driven
-// sweep. The residual floor is a physical press the daemon has received
-// at the HID level but not yet READ into the tracker when the check runs
-// - the tracker's last processed event IS the daemon's authoritative
-// best-known state, and every sweeping path keeps the tracker and the
-// sweep in the same opMu compound; accepted per the ROUND-8 plan
-// amendment. error:-prefixed replies keep the usual shape: a failed HID
-// write runs NO sweep (the mic did not move, so sweeping the apps alone
-// would desync them from the mic), while an injection failure after a
-// successful write is still reported (the mic DID move - the honest
-// reading of "mute-everything failed half-way").
-func (d *Daemon) conditionalMute(targetMuted, expectMuted bool) string {
-	d.opMu.Lock()
-	defer d.opMu.Unlock()
-	muted, known := d.Track.Status()
-	if !known {
-		return "flipped unknown"
-	}
-	if muted != expectMuted {
-		if muted {
-			return "flipped muted"
-		}
-		return "flipped unmuted"
-	}
-	payload := []byte("0")
-	if targetMuted {
-		payload = []byte("1")
-	}
-	if err := d.WriteReport(proto.EncodeCommand(proto.OpMute, payload)); err != nil {
-		return "error: " + err.Error()
-	}
-	// The mic moved; record the optimistic state exactly like setMute,
-	// then run the meeting-app half. Both halves are reported as one
-	// result: the reply is "ok" only when the full mute-everything flow
-	// succeeded.
-	d.Track.Set(targetMuted)
-	if d.Inject == nil {
-		return "error: key injection unavailable"
-	}
-	if err := d.Inject.Inject(); err != nil {
-		return "error: " + err.Error()
-	}
-	return "ok"
-}
-
-// toggleMute flips the tracked state (unknown defaults to mute, safe for
-// a pedal press). The direction pick and the verb are one opMu compound
-// like every other verb (R7-F1): plain verbs never sweep, so a pre-R7-F1
-// event interleave could flap only the tracked value - convergent, never
-// a desync - but one uniform rule (every mute-state move serialized, all
-// sweeping paths pairwise exclusive) is simpler to reason about than two.
+// toggleMute flips the tracked state (unknown defaults to mute). The
+// direction pick and the verb are one opMu compound like every other verb.
 func (d *Daemon) toggleMute() string {
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
@@ -265,28 +174,17 @@ func (d *Daemon) setMute(muted bool) string {
 }
 
 // bindDevice publishes a freshly-opened device handle AND drops the
-// tracked mute state to UNKNOWN as ONE atomic step under opMu (R9-F1;
-// the reset half is R8-F2b). A conditional verb then either runs
-// ENTIRELY before this step (old device, old premise - a serialized
-// decision the R8-F2 logic stands behind: that belief was premise-worthy
-// while its session lived) or starts after it and observes tracked-state
-// unknown, refusing with "flipped unknown". The pre-R9-F1 split pair -
-// SetDevice under d.mu, then a separate opMu reset - left a gap where a
-// verb holding opMu between them read the OLD session's premise while
-// WriteReport already reached the NEW device: acting on the new device
-// under a belief that predates it. Lock order here is the uniform one:
-// opMu -> d.mu (SetDevice) and opMu -> Track.mu (Reset).
+// tracked mute state to UNKNOWN as ONE atomic step under opMu, so a
+// toggle verb can never act on the NEW device under the OLD session's
+// belief. Lock order here is the uniform one: opMu -> d.mu (SetDevice)
+// and opMu -> Track.mu (Reset).
 func (d *Daemon) bindDevice(dev Device) {
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
 	d.bindDeviceLocked(dev)
 }
 
-// bindDeviceLocked is bindDevice's body with opMu already held - the
-// same split as setMute/setMuteLocked (R7-F1). Run calls the locking
-// wrapper; tests drive the locked body to park a conditional verb on
-// opMu exactly while the bind is mid-step, proving the blocked verb then
-// refuses instead of acting under the old premise.
+// bindDeviceLocked is bindDevice's body with opMu already held.
 func (d *Daemon) bindDeviceLocked(dev Device) {
 	d.SetDevice(dev)
 	d.Track.Reset()
@@ -322,10 +220,9 @@ type OpenFunc func() (Device, error)
 // (127.0.0.1:42814) doubles as a single-instance lock. shutdown (may be nil)
 // is invoked when a client sends the "shutdown" command; production passes
 // the cancellable ctx's cancel func so the command ends the daemon cleanly.
-func Run(ctx context.Context, open OpenFunc, light CommandHandler, inject KeyInjector, shutdown func(), pc net.PacketConn, logger *log.Logger) error {
+func Run(ctx context.Context, open OpenFunc, light CommandHandler, shutdown func(), pc net.PacketConn, logger *log.Logger) error {
 	d := New(logger)
 	d.Light = light
-	d.Inject = inject
 	d.Shutdown = shutdown
 	// Persist the mic tracker's last-known state under the shared state dir
 	// (%LOCALAPPDATA%\mutastic) — overridable via MUTASTIC_MIC_STATE for tests.
@@ -348,18 +245,8 @@ func Run(ctx context.Context, open OpenFunc, light CommandHandler, inject KeyInj
 			continue
 		}
 		logger.Printf("device opened")
-		// R8-F2b: a fresh session cannot inherit the PREVIOUS session's
-		// tracked mute state - the mic may have been toggled while the
-		// daemon was disconnected, and there is no readable state query
-		// (the handshake does not report the state either). Reset to
-		// UNKNOWN the moment the new device binds, so conditional verbs
-		// refuse with "flipped unknown" until a real event or a successful
-		// verb re-establishes truth, instead of acting on the dead
-		// session's belief. R9-F1 makes the publication and the reset ONE
-		// atomic opMu step (R7-F1's uniform rule): a conditional verb
-		// either ran entirely before the bind (old device, old premise -
-		// serialized) or parks on opMu and then observes the unknown
-		// state, never acting on the NEW device under the OLD premise.
+		// Fresh session: reset to UNKNOWN atomically with binding the device
+		// so toggle never acts on the new device under a stale belief.
 		d.bindDevice(dev)
 		err = d.session(ctx, dev)
 		d.SetDevice(nil)
@@ -417,16 +304,8 @@ func (d *Daemon) session(ctx context.Context, dev Device) error {
 	return ctx.Err()
 }
 
-// handleEvent processes one decoded input report: the tracker Apply and -
-// for a physical mute-button press (0x21) - the debounced F24 meeting-app
-// sweep. The WHOLE stretch is one d.opMu compound (R7-F1) against the
-// serveUDP goroutine's verb compounds, so a press can never land between
-// a matched conditional verb's premise read and its tracker update (the
-// pre-R7-F1 straddle: state flipped + swept while the verb, already past
-// its read, swept again). The injection is gated on the op (0x21) alone,
-// NOT on Apply's result — see injectGate's doc comment. Suppressed
-// presses are logged so the live double-press test can observe the
-// debounce working. Called only on the session goroutine.
+// handleEvent processes one decoded input report via the tracker under
+// d.opMu. Called only on the session goroutine.
 func (d *Daemon) handleEvent(ev proto.Event) {
 	d.opMu.Lock()
 	defer d.opMu.Unlock()
@@ -434,30 +313,10 @@ func (d *Daemon) handleEvent(ev proto.Event) {
 		muted, _ := d.Track.Status()
 		d.Logger.Printf("event op=0x%02x value=0x%02x -> muted=%v", ev.Op, ev.Value, muted)
 	} else if ev.Op == proto.EvtDeviceMute {
-		// R8-F2a: a PHYSICAL press whose value byte does not decode means
-		// the mic moved but we cannot read the direction, so every premise
-		// built on the tracker's belief is unsafe. Drop the tracked state
-		// to UNKNOWN - conditional verbs then refuse with "flipped unknown"
-		// until truth re-arrives - while the legacy F24 sweep below STILL
-		// runs exactly as before: that sweep predates the conditional verbs
-		// (it exists so the physical button carries the meeting apps along
-		// even on firmware whose value bytes this build cannot read), and
-		// skipping it here would silently change the button's app behavior.
 		d.Track.Reset()
-		d.Logger.Printf("event op=0x%02x value=0x%02x: undecodable physical press - tracked state reset to unknown (premise safety); sweep still runs", ev.Op, ev.Value)
+		d.Logger.Printf("event op=0x%02x value=0x%02x: undecodable physical press - tracked state reset to unknown", ev.Op, ev.Value)
 	} else {
 		d.Logger.Printf("event op=0x%02x value=0x%02x (ignored)", ev.Op, ev.Value)
-	}
-	if d.Inject != nil && ev.Op == proto.EvtDeviceMute {
-		if d.gate.shouldInject(ev, time.Now()) {
-			if err := d.Inject.Inject(); err != nil {
-				d.Logger.Printf("mic button -> F24 app sweep: inject failed: %v", err)
-			} else {
-				d.Logger.Printf("mic button -> F24 app sweep")
-			}
-		} else {
-			d.Logger.Printf("mic button ignored (debounce)")
-		}
 	}
 }
 

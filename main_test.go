@@ -205,19 +205,6 @@ func TestRunClientReceivesStalledLightReply(t *testing.T) {
 	}
 }
 
-func TestRunTestInjectUnsupportedOffWindows(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("exercises the non-Windows stub")
-	}
-	var out bytes.Buffer
-	if got := runTestInject(&out); got != 1 {
-		t.Fatalf("runTestInject() = %d, want 1 on non-Windows builds", got)
-	}
-	if !strings.Contains(out.String(), "only supported on Windows") {
-		t.Fatalf("runTestInject() output = %q, want the platform error", out.String())
-	}
-}
-
 func TestRunTrayUnsupportedOffWindows(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("exercises the non-Windows stub")

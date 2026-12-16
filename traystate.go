@@ -562,9 +562,9 @@ func traySetSettingsClick(item *systray.MenuItem, slot *atomic.Value, lightCmd f
 // trayActions holds every side-effecting dependency of the tray's click
 // handlers as an injected function, so the handlers' ordering and failure
 // semantics are unit-testable on Linux. tray_windows.go wires the real
-// dependencies (askDaemon, openBrowser, newKeyInjector().Inject,
-// systray.Quit). The handlers never block the library's message-pump
-// thread: the Windows glue calls each one in its own goroutine.
+// dependencies (askDaemon, openBrowser, stopLightPanel, systray.Quit). The
+// handlers never block the library's message-pump thread: the Windows glue
+// calls each one in its own goroutine.
 type trayActions struct {
 	ask           func(command string) (string, error) // one daemon round trip (production budget: lightClientTimeout)
 	openPanel     func() error                         // open/focus the browser control panel (mic + lights + settings)
@@ -573,11 +573,8 @@ type trayActions struct {
 	signalRefresh func()                               // ask the display loop to repoll
 	logger        *slog.Logger
 	// muteFlight is the single-flight guard around muteClick's whole
-	// conditional-verb->refresh sequence (R2-F2): clicks arrive on their
-	// own goroutines, and an overlapping second click would duplicate the
-	// first click's verb+sweep, so a click that finds one already in
-	// flight is DROPPED with one WARN. The zero value is ready; the
-	// guard releases at the end of the sequence.
+	// verb->refresh sequence: clicks arrive on their own goroutines, so a
+	// click that finds one already in flight is dropped with one WARN.
 	muteFlight sync.Mutex
 }
 
@@ -634,106 +631,31 @@ type trayMuteSnapshot struct {
 	Armed trayState
 }
 
-// trayMuteConditionalVerb maps one ARMED snapshot premise to the daemon's
-// ATOMIC conditional mic verb (R6-F2): the premise is the state the
-// displayed label's verb targets FROM - armed unmuted (label "Mute")
-// asks "mute-if unmuted", armed muted (label "Unmute") asks "unmute-if
-// muted". Inline literals mirror the existing inline "mute"/"unmute"
-// strings; the daemon-side grammar is pinned in
-// proto.ParseConditionalMute.
-func trayMuteConditionalVerb(armed trayState) string {
+// trayMuteVerb maps one armed snapshot premise to the absolute daemon mic
+// verb matching the displayed label: armed unmuted (label "Mute") sends
+// "mute", armed muted (label "Unmute") sends "unmute".
+func trayMuteVerb(armed trayState) string {
 	if armed == trayStateMuted {
-		return "unmute-if muted"
+		return "unmute"
 	}
-	return "mute-if unmuted"
+	return "mute"
 }
 
 // muteClick is the dynamic Mute/Unmute item's click entry point: the click
-// performs exactly the action the displayed label names. The whole sequence
-// runs under the muteFlight single-flight guard: a second click arriving
-// while one is still in flight is DROPPED with one WARN (an overlapping
-// click would duplicate the first click's verb+sweep), and the guard
-// releases so a later click works.
+// performs exactly the action the displayed label names ("mute" when
+// live, "unmute" when muted). The whole sequence runs under the muteFlight
+// single-flight guard so an overlapping second click is dropped with one
+// WARN.
 //
-// R11-F1 capture boundary: snap arrives BY VALUE, captured SYNCHRONOUSLY in
-// the native click callback (tray_windows.go; the callback shape is
-// func(){ s := load(); go act(s) }). Loading the snapshot inside THIS
-// goroutine instead was the R11-F1 glue race: a mid-flight refresh could
-// repaint and store the OPPOSITE {title, armed} pair between the click and
-// the goroutine's load, and the late load would then serve the NEW premise
-// to the OLD click - firing the new verb (tracked state allowing) though
-// the user acted on the old label. With the value captured at the native
-// dispatch moment, the premise the click acts on IS the pair its display
-// was read from. muteClick therefore takes the snapshot as a parameter and
-// never re-loads it - and tests inject a stale snapshot DIRECTLY (a snap
-// whose premise the daemon no longer holds), pinning the refusal semantics
-// through the capture boundary.
-//
-// The click uses that one {title, armed} snapshot (one read of
-// what the user saw: the menu's title and enabled bit are only the last
-// verified poll's rendering), then - when the premise is armed - checks
-// that the live NATIVE row still displays the snapshot's title with the
-// matching enablement (verify: trayVerifyArmed arm; portable stub true -
-// R6-F3; a native paint failure or a mid-paint click can never execute
-// the opposite of what is on screen). It then makes ONE daemon call: the
-// ATOMIC conditional verb the label names (trayMuteConditionalVerb); the
-// daemon checks the premise against its tracked state and, in the SAME
-// serveUDP step, either runs the absolute verb plus the F24 meeting-app
-// sweep or refuses - the R6-F2 fix for the probe->verb hardware-event
-// double-sweep window. Reply regimes (R3-F2 FINAL RULE carried over,
-// superseding r2's sweep-on-flip):
-//
-//   - ok: the premise matched; the daemon already fired the absolute mic
-//     verb AND the sweep. One INFO and a refresh. Spy order:
-//     ask:<conditional>,refresh. (The tray no longer injects anything
-//     itself - the daemon-side inject covers it, so the old tray-side
-//     inject request is REMOVED from this path.)
-//   - flipped <state> (the mic already sits in the label's TARGET state
-//     or is unknown - it flipped between the last poll and the click):
-//     NO mic verb AND NO sweep ran daemon-side - one WARN and a refresh
-//     only; this refusal IS the precision-amendment semantics. The
-//     flip's cause remains unknowable per click: (a) a SWEEPING path
-//     made the flip (physical button, tray item, Stream Deck key - the
-//     frequent real-world case, e.g. a post-meeting physical press
-//     inside the 2 s poll window), in which case the apps were already
-//     carried along and sweeping again would UNDO them (apps toggle back
-//     while the mic stays put); (b) a mic-only path made the flip (panel
-//     card, CLI), in which case the apps were never moved. Choosing
-//     no-sweep keeps case (a) correct; case (b)'s app desync is the
-//     deliberate, documented limitation whose recovery is the manual
-//     resync procedure (toggle the apps once by hand, then every
-//     sweeping path keeps them in sync). Spy order:
-//     ask:<conditional>,refresh.
-//   - An error:-prefixed reply (a dead daemon or a failed verb/inject):
-//     one ERROR and a refresh; the 2 s poll restores the truthful
-//     display. Spy order: ask:<conditional>,refresh.
-//   - An unarmed premise (unknown/down - the item displays the neutral
-//     gray label) or a failed armed-verify (the native row diverges from
-//     the snapshot): NOTHING is asked - one WARN and a refresh. Spy
-//     order: refresh.
-//
-// Declining every half-action on a flip is the correct convergence, not a
-// breach of "click performs the displayed action": the label's TARGET
-// state is already true (a "Mute" label targets muted; "flipped muted"
-// means the mic's job is done) and the apps belong to whichever path made
-// the flip. The native menu title can go cosmetically stale between
-// polls, but that staleness can never cause a wrong mic action BECAUSE
-// the daemon-side conditional verb gates every firing - this is a
-// documented rendering limitation, not a behavioral residual.
-//
-// Contract alignment (ROUND-7): docs/plans/2026-08-15-saved-settings.md
-// carries the dated "Precision amendment (review convergence, ROUND-6)"
-// pinning the mute-label constraint to the never-wrong rule (perform the
-// displayed action while the premise matches; refuse on any flip), and
-// "Precision amendment (review convergence, ROUND-7)" carrying that rule
-// onto the atomic conditional verbs: the premise check and the action
-// now live in ONE daemon step, so the window the R6-F2 finding re-opened
-// (probe datagram -> hardware event -> verb datagram) is closed. The
-// amendment also records the F24 physics rationale: the app sweep is a
-// blind toggle (meeting-app mute state is unobservable), so when the
-// premise flipped every ACTING alternative has a catastrophic case and
-// this gated refusal is the unique never-wrong action. README's tray
-// section states the same contract for end users.
+// snap arrives by value, captured synchronously in the native click
+// callback (tray_windows.go). Before calling the daemon, muteClick
+// verifies the premise is armed and re-checks that the live native row
+// still displays the snapshot's title and enablement (verify:
+// trayVerifyArmed on Windows; portable stub true), so a mid-paint click or
+// failed native paint never performs the opposite of the displayed label.
+// Because hardware mute/unmute is idempotent, sending the absolute verb
+// matching the displayed label is safe even if the mic flipped shortly
+// before the click.
 func (a *trayActions) muteClick(snap trayMuteSnapshot, verify func(trayMuteSnapshot) bool) {
 	if !a.muteFlight.TryLock() {
 		a.logger.Warn("mute click dropped: a previous mute click is still in flight")
@@ -754,23 +676,21 @@ func (a *trayActions) muteClick(snap trayMuteSnapshot, verify func(trayMuteSnaps
 		a.signalRefresh()
 		return
 	}
-	reply, err := a.ask(trayMuteConditionalVerb(snap.Armed))
+	cmd := trayMuteVerb(snap.Armed)
+	wantReply := "muted"
+	if cmd == "unmute" {
+		wantReply = "unmuted"
+	}
+	reply, err := a.ask(cmd)
 	switch {
 	case err != nil || strings.HasPrefix(reply, "error:"):
-		a.logger.Error("mute click failed", "daemon_reply", reply, "ask_err", errString(err))
+		a.logger.Error("mute click failed", "cmd", cmd, "daemon_reply", reply, "ask_err", errString(err))
 		a.signalRefresh()
-	case reply == "ok":
-		a.logger.Info("mic set (conditional verb matched premise; daemon ran the verb + F24 app sweep in one step)", "armed", trayStateName(snap.Armed))
-		a.signalRefresh()
-	case strings.HasPrefix(reply, "flipped "):
-		// Flipped premise (R3-F2): the mic is already at the label's
-		// target (or unknown) AND the apps were carried by the sweeping
-		// path that made the flip (physical/tray/deck) - the daemon ran
-		// no verb and no sweep, and neither may we.
-		a.logger.Warn("mute click declined: the daemon's state no longer matches the label's premise (flipped); no verb and no sweep ran", "armed", trayStateName(snap.Armed), "daemon_reply", reply)
+	case reply == wantReply:
+		a.logger.Info("mic set", "cmd", cmd, "state", reply)
 		a.signalRefresh()
 	default:
-		a.logger.Warn("mute click declined: unrecognized daemon reply (not firing an unconfirmed action)", "daemon_reply", reply)
+		a.logger.Warn("mute click declined: unrecognized daemon reply", "cmd", cmd, "daemon_reply", reply)
 		a.signalRefresh()
 	}
 }

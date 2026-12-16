@@ -1,11 +1,11 @@
 // Package deckplugin implements the OpenDeck (Elgato Stream Deck SDK)
-// plugin protocol for the mutastic mute button: registration over a
-// WebSocket, inbound event decoding, and outbound setState encoding,
-// plus the state machine that keeps the key icon in sync with the
-// daemon's true mute state. The package is platform-free; the real
-// WebSocket, UDP client, F24 injector, and log file are injected from
-// package main (deckplugin.go) — the same pattern as internal/daemon's
-// Device/CommandHandler/KeyInjector.
+// plugin protocol for the mutastic mute and lights buttons: registration
+// over a WebSocket, inbound event decoding, and outbound setState
+// encoding, plus the state machine that keeps the key icons in sync with
+// the daemon's state. The package is platform-free; the real WebSocket,
+// UDP client, and log file are injected from package main
+// (deckplugin.go) — the same pattern as internal/daemon's
+// Device/CommandHandler.
 package deckplugin
 
 import (

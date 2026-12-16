@@ -292,7 +292,7 @@ func trayOnReady(logger *slog.Logger) {
 	var muteSnap atomic.Value
 	muteSnap.Store(trayMuteSnapshot{Title: trayMuteTitle(trayStateUnknown), Armed: trayStateUnknown})
 	loadMuteSnap := func() trayMuteSnapshot { return muteSnap.Load().(trayMuteSnapshot) }
-	mic := systray.AddMenuItem(trayMuteTitle(trayStateUnknown), "mute-everything: the displayed mic verb + F24 meeting-app sweep, atomically premised daemon-side (same flow as the Stream Deck mute key)")
+	mic := systray.AddMenuItem(trayMuteTitle(trayStateUnknown), "mute or unmute the Yeti X microphone")
 	systray.AddSeparator()
 
 	lights := systray.AddMenuItem("Toggle lights", "if any light is on, turn all off; otherwise turn all on")
@@ -338,10 +338,6 @@ func trayOnReady(logger *slog.Logger) {
 	// serveUDP is serial, so any command can queue behind a wedged light
 	// call (~light.CallTimeout); a 1s budget would intermittently mask the
 	// daemon as unreachable while it is alive.
-	// The tray needs no key injector of its own: R6-F2 moved the mic
-	// click's F24 meeting-app sweep DAEMON-side (the atomic conditional
-	// verbs mute-if/unmute-if perform the absolute verb AND the sweep in
-	// one step), and physical-button sweeps were always daemon-side.
 	actions := &trayActions{
 		ask:           func(cmd string) (string, error) { return askDaemon(cmd, udpAddr, lightClientTimeout) },
 		openPanel:     func() error { return openBrowser(trayPanelURL) },
@@ -379,25 +375,21 @@ func trayOnReady(logger *slog.Logger) {
 	})
 
 	// The mic click verifies the LIVE native row against the loaded
-	// snapshot (R6-F3) before its one conditional-verb daemon call; the
-	// verify function closes over the mic item.
+	// snapshot (R6-F3) before asking the daemon to perform the displayed
+	// verb; the verify function closes over the mic item.
 	//
 	// R11-F1: the armed snapshot is captured SYNCHRONOUSLY inside the
 	// native click callback (the fork's pump thread, at dispatch time) and
 	// passed BY VALUE into the async work - the callback shape is exactly
 	// func(){ s := load(); go act(s) }. Spawning the goroutine FIRST and
-	// loading inside it (the pre-round-11 glue) raced the refresh loop: a
-	// repaint that landed between the click and the goroutine's load would
-	// store the OPPOSITE pair, and the late load would serve the NEW
-	// premise to the OLD click - the native verify would then validate the
-	// NEW paint and the daemon could execute the new conditional verb for
-	// a click the user made against the old label. With the capture at
-	// dispatch time, any mid-flight divergence (a repaint after the click,
-	// a daemon flip) is caught by the click's own live-row verify or the
-	// daemon's conditional premise and degrades to a refusal - never to
-	// the opposite action. Tests pin the refusal semantics through this
-	// capture boundary by injecting a stale snapshot directly (traystate
-	// tests).
+	// loading inside it raced the refresh loop: a repaint that landed
+	// between the click and the goroutine's load could store the OPPOSITE
+	// pair and serve the NEW verb to a click the user made against the old
+	// label. With the capture at dispatch time, any mid-flight repaint is
+	// caught by the click's own live-row verify and degrades to a refusal -
+	// never to the opposite action. Tests pin the refusal semantics
+	// through this capture boundary by injecting a stale snapshot directly
+	// (traystate tests).
 	mic.Click(func() {
 		snap := loadMuteSnap()
 		go actions.muteClick(snap, func(s trayMuteSnapshot) bool { return trayVerifyArmed(mic, s) })
@@ -490,33 +482,14 @@ func trayRefreshLoop(logger *slog.Logger, refreshCh <-chan struct{}, header, mic
 		// value - so what the user reads and what a click re-checks can
 		// never be a mixture of ticks (F7). The NATIVE updates land FIRST
 		// (SetTitle, then Enable/Disable per the computed pair) and the
-		// premise snapshot is stored LAST: a click executes concurrently in
-		// its own goroutine, and store-first could arm the click to the NEW
-		// pair while the menu still shows the OLD verb. Stored last, the
-		// premise is never FRESHER than the painted title; and with flip =>
-		// NO-OP (R3-F2: a definitive-OPPOSITE premise runs no verb and no
-		// sweep), ANY paint/premise race degrades to the premised no-op
-		// and NEVER an opposite action (R3-F3). History: delta round 4's
-		// re-litigation of the paint/store gap (R4-F1) was REJECTED as
-		// blocking with recorded analysis (reviews/delta/review-log.md,
-		// round 4); ROUND-6 pinned the premised mute rule in the plan's
-		// explicit constraints ("Precision amendment (review convergence,
-		// ROUND-6)"); ROUND-7 carries it onto the daemon-side ATOMIC
-		// conditional verb (R6-F2, see muteClick), so the premise check
-		// and the action are one step.
-		// ROUND-7, R6-F3: the paint is then READ BACK from the live native
-		// row (trayVerifyArmed - title AND disabled bit), and the snapshot
-		// is stored ONLY when the read-back matches the paint exactly.
-		// The fork reports SetMenuItemInfoW failures only through its own
-		// log; without the read-back a failed SetTitle or Enable would
-		// leave the visible verb diverging from the armed premise, and a
-		// click whose premise matched the daemon would execute the
-		// OPPOSITE of the displayed label. On a mismatch the previous
-		// verified snapshot stays (the display still matches it - the
-		// failed paint never landed), one WARN is logged, and the next 2 s
-		// poll retries the paint, so a transient native refusal
-		// self-heals. muteClick re-verifies the same pair at click time,
-		// so a mid-paint click can only refuse, never act wrong.
+		// premise snapshot is stored LAST. ROUND-7, R6-F3: the paint is
+		// then READ BACK from the live native row (trayVerifyArmed - title
+		// AND disabled bit), and the snapshot is stored ONLY when the
+		// read-back matches the paint exactly. On a mismatch the previous
+		// verified snapshot stays, one WARN is logged, and the next 2 s
+		// poll retries the paint, so a transient native refusal self-heals.
+		// muteClick re-verifies the same pair at click time, so a
+		// mid-paint click can only refuse, never act wrong.
 		// Linux can't drive the native menu, so this paint/verify/store
 		// ordering is review-verified only - no automated test can observe
 		// it (the pure comparator trayArmedMatchesNative IS unit-tested).

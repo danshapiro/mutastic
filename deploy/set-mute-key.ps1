@@ -50,7 +50,7 @@ $json.keys[5] = [ordered]@{
         property_inspector = ''
         states = @($live, $muted)
         supported_in_multi_actions = $false
-        tooltip = 'Toggle mic mute everywhere; icon tracks the true mic state'
+        tooltip = 'Toggle Yeti X mic mute; icon tracks the true mic state'
         uuid = 'com.danshapiro.mutastic.mute'
         visible_in_action_list = $true
     }

@@ -128,184 +128,10 @@ func TestHandleCommandToggle(t *testing.T) {
 
 func TestHandleCommandUnknown(t *testing.T) {
 	d := New(testLogger())
-	if got := d.HandleCommand("frobnicate"); got != "error: unknown command" {
-		t.Fatalf("unknown command reply = %q", got)
-	}
-}
-
-// TestConditionalMuteVerbs pins the ATOMIC conditional mic verbs
-// (R6-F2): premise check and action in one step. Match runs the absolute
-// verb (one HID write with the right payload byte) AND one F24 sweep
-// (inject-count via the fake injector) and replies "ok"; a no-match
-// (definitive opposite) or an unknown premise replies "flipped <state>"
-// with NOTHING run; malformed forms fall to "error: unknown command".
-func TestConditionalMuteVerbs(t *testing.T) {
-	// Known-unmuted premise matched by "mute-if unmuted": verb + sweep.
-	d := New(testLogger())
-	dev := newFakeDevice()
-	inj := &fakeInjector{}
-	d.SetDevice(dev)
-	d.Inject = inj
-	d.Track.Set(false) // known unmuted
-	if got := d.HandleCommand("mute-if unmuted"); got != "ok" {
-		t.Fatalf("mute-if unmuted at known-unmuted = %q, want ok", got)
-	}
-	if got := dev.writeCount(); got != 1 {
-		t.Fatalf("HID writes after matched mute-if = %d, want 1 (the absolute verb)", got)
-	}
-	if w := dev.write(0); w[4] != 0x20 || w[9] != '1' {
-		t.Fatalf("mute-if wrote % x; want op 0x20 payload '1'", w[:12])
-	}
-	if muted, known := d.Track.Status(); !known || !muted {
-		t.Fatalf("tracker after matched mute-if = (%v, %v), want (true, true)", muted, known)
-	}
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("injector calls after matched mute-if = %d, want 1 (one F24 sweep)", got)
-	}
-
-	// The state is now muted: the same premise must refuse with NO new
-	// write and NO new sweep.
-	if got := d.HandleCommand("mute-if unmuted"); got != "flipped muted" {
-		t.Fatalf("mute-if unmuted at muted = %q, want %q", got, "flipped muted")
-	}
-	if got := dev.writeCount(); got != 1 {
-		t.Fatalf("HID writes after flipped mute-if = %d, want 1 (a refusal writes nothing)", got)
-	}
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("injector calls after flipped mute-if = %d, want 1 (a refusal never injects)", got)
-	}
-
-	// Known-muted premise matched by "unmute-if muted": verb('0') + sweep.
-	if got := d.HandleCommand("unmute-if muted"); got != "ok" {
-		t.Fatalf("unmute-if muted at muted = %q, want ok", got)
-	}
-	if w := dev.write(1); w[4] != 0x20 || w[9] != '0' {
-		t.Fatalf("unmute-if wrote % x; want op 0x20 payload '0'", w[:12])
-	}
-	if muted, known := d.Track.Status(); !known || muted {
-		t.Fatalf("tracker after matched unmute-if = (%v, %v), want (false, true)", muted, known)
-	}
-	if got := inj.calls.Load(); got != 2 {
-		t.Fatalf("injector calls after matched unmute-if = %d, want 2", got)
-	}
-
-	// Definitive-opposite refusals carry the CURRENT state verbatim.
-	if got := d.HandleCommand("unmute-if muted"); got != "flipped unmuted" {
-		t.Fatalf("unmute-if muted at unmuted = %q, want %q", got, "flipped unmuted")
-	}
-	if got := dev.writeCount(); got != 2 || inj.calls.Load() != 2 {
-		t.Fatalf("a flipped refusal ran something: writes=%d injects=%d, want both frozen", dev.writeCount(), inj.calls.Load())
-	}
-
-	// Unknown premise (no state ever seen): refuse, nothing runs.
-	d2 := New(testLogger())
-	dev2 := newFakeDevice()
-	inj2 := &fakeInjector{}
-	d2.SetDevice(dev2)
-	d2.Inject = inj2
-	if got := d2.HandleCommand("mute-if unmuted"); got != "flipped unknown" {
-		t.Fatalf("mute-if unmuted at unknown = %q, want %q", got, "flipped unknown")
-	}
-	if got := d2.HandleCommand("unmute-if muted"); got != "flipped unknown" {
-		t.Fatalf("unmute-if muted at unknown = %q, want %q", got, "flipped unknown")
-	}
-	if got := dev2.writeCount(); got != 0 || inj2.calls.Load() != 0 {
-		t.Fatalf("unknown-premise conditional ran something: writes=%d injects=%d, want 0/0", got, inj2.calls.Load())
-	}
-
-	// Malformed forms are NOT conditional verbs at all - including the two
-	// unsafe same-state combinations (R11-F4: "mute-if muted" /
-	// "unmute-if unmuted" pass their premise whenever it holds yet would
-	// still inject the blind F24 sweep, desyncing the apps from an
-	// UNCHANGED mic; they are rejected at parse like every other malformed
-	// shape).
-	for _, bad := range []string{"mute-if sideways", "mute-if", "unmute-if MUTED", "mute-ify muted", "mute-if unmuted extra", "mute-if muted", "unmute-if unmuted"} {
-		if got := d2.HandleCommand(bad); got != "error: unknown command" {
-			t.Fatalf("HandleCommand(%q) = %q, want %q (malformed conditional forms fail loudly)", bad, got, "error: unknown command")
+	for _, cmd := range []string{"frobnicate", "mute-if unmuted", "unmute-if muted"} {
+		if got := d.HandleCommand(cmd); got != "error: unknown command" {
+			t.Fatalf("HandleCommand(%q) reply = %q, want %q", cmd, got, "error: unknown command")
 		}
-	}
-}
-
-// TestConditionalMuteFailureModes pins the error:-prefixed shapes
-// (R6-F2): a failed HID write runs NO sweep (the mic never moved, so
-// sweeping the apps alone would desync them), while an injection failure
-// AFTER a successful write is still an error reply (the mic DID move -
-// the honest reading of a half-failed mute-everything), with the tracker
-// left at the new state either way the write landed.
-func TestConditionalMuteFailureModes(t *testing.T) {
-	// No device: the premise matches but the write fails -> error, NO sweep.
-	d := New(testLogger())
-	inj := &fakeInjector{}
-	d.Inject = inj
-	d.Track.Set(false)
-	if got := d.HandleCommand("mute-if unmuted"); got != "error: no device" {
-		t.Fatalf("mute-if with no device = %q, want %q", got, "error: no device")
-	}
-	if got := inj.calls.Load(); got != 0 {
-		t.Fatalf("injector calls after a failed write = %d, want 0 (a mic that never moved must not sweep apps)", got)
-	}
-
-	// Injector wired but failing: write succeeds, sweep fails -> error,
-	// tracker still moved (the verb half committed).
-	d2 := New(testLogger())
-	dev2 := newFakeDevice()
-	inj2 := &fakeInjector{err: errors.New("sendinput exploded")}
-	d2.SetDevice(dev2)
-	d2.Inject = inj2
-	d2.Track.Set(false)
-	if got := d2.HandleCommand("mute-if unmuted"); got != "error: sendinput exploded" {
-		t.Fatalf("mute-if with a failing injector = %q, want the error reply", got)
-	}
-	if muted, known := d2.Track.Status(); !known || !muted {
-		t.Fatalf("tracker after write-ok/inject-failed mute-if = (%v, %v), want (true, true)", muted, known)
-	}
-	if got := inj2.calls.Load(); got != 1 {
-		t.Fatalf("injector calls = %d, want 1 (the sweep was attempted)", got)
-	}
-
-	// No injector at all (a platform without SendInput): the write still
-	// commits and the reply honestly says the sweep half was unavailable.
-	d3 := New(testLogger())
-	dev3 := newFakeDevice()
-	d3.SetDevice(dev3)
-	d3.Track.Set(false)
-	if got := d3.HandleCommand("mute-if unmuted"); got != "error: key injection unavailable" {
-		t.Fatalf("mute-if with no injector = %q, want %q", got, "error: key injection unavailable")
-	}
-	if muted, known := d3.Track.Status(); !known || !muted {
-		t.Fatalf("tracker after no-injector mute-if = (%v, %v), want (true, true)", muted, known)
-	}
-}
-
-// TestConditionalMuteVerbsOverUDP pins the wire traversal (R6-F2): the
-// conditional verbs and all three reply shapes round-trip over real UDP,
-// as one atomic step per datagram.
-func TestConditionalMuteVerbsOverUDP(t *testing.T) {
-	dev := newFakeDevice()
-	inj := &fakeInjector{}
-	_, ask := startDaemonInject(t, func() (Device, error) { return dev, nil }, inj)
-	waitFor(t, "handshake", func() bool { return dev.writeCount() >= 2 })
-
-	if got := ask("mute-if unmuted"); got != "flipped unknown" {
-		t.Fatalf("mute-if unmuted at unknown over UDP = %q, want %q", got, "flipped unknown")
-	}
-	// Establish known-unmuted via an absolute verb (no sweep on the plain
-	// verbs - only the conditional ones and physical presses inject).
-	if got := ask("unmute"); got != "unmuted" {
-		t.Fatalf("unmute = %q, want unmuted", got)
-	}
-	if got := ask("mute-if unmuted"); got != "ok" {
-		t.Fatalf("mute-if unmuted at unmuted over UDP = %q, want ok", got)
-	}
-	waitFor(t, "one sweep injected", func() bool { return inj.calls.Load() == 1 })
-	if got := ask("mute-if unmuted"); got != "flipped muted" {
-		t.Fatalf("mute-if unmuted at muted over UDP = %q, want %q", got, "flipped muted")
-	}
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("injector calls after the flipped refusal = %d, want 1", got)
-	}
-	if got := ask("mute-if sideways"); got != "error: unknown command" {
-		t.Fatalf("malformed conditional over UDP = %q, want %q", got, "error: unknown command")
 	}
 }
 
@@ -428,27 +254,20 @@ func inputReport(op, value byte) []byte {
 // and returns the UDP address plus a UDP request helper.
 func startDaemon(t *testing.T, open OpenFunc) (addr string, ask func(cmd string) string) {
 	t.Helper()
-	return startDaemonAll(t, open, nil, nil)
-}
-
-// startDaemonInject is startDaemon with a KeyInjector wired into Run.
-func startDaemonInject(t *testing.T, open OpenFunc, inject KeyInjector) (addr string, ask func(cmd string) string) {
-	t.Helper()
-	return startDaemonAll(t, open, nil, inject)
+	return startDaemonAll(t, open, nil)
 }
 
 // startDaemonLight is startDaemon with a light CommandHandler wired into
 // Run.
 func startDaemonLight(t *testing.T, open OpenFunc, light CommandHandler) (addr string, ask func(cmd string) string) {
 	t.Helper()
-	return startDaemonAll(t, open, light, nil)
+	return startDaemonAll(t, open, light)
 }
 
 // startDaemonAll is the single shared body behind the startDaemon helpers:
-// it runs Run() with the given OpenFunc (plus optional light handler and
-// injector) on an ephemeral UDP port and returns the UDP address plus a
-// UDP request helper.
-func startDaemonAll(t *testing.T, open OpenFunc, light CommandHandler, inject KeyInjector) (addr string, ask func(cmd string) string) {
+// it runs Run() with the given OpenFunc (plus optional light handler) on an
+// ephemeral UDP port and returns the UDP address plus a UDP request helper.
+func startDaemonAll(t *testing.T, open OpenFunc, light CommandHandler) (addr string, ask func(cmd string) string) {
 	t.Helper()
 	// Isolate the mic-state persistence file per test: Run hydrates the
 	// tracker from it, and tests must not observe each other's (or a real
@@ -461,7 +280,7 @@ func startDaemonAll(t *testing.T, open OpenFunc, light CommandHandler, inject Ke
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		Run(ctx, open, light, inject, nil, pc, testLogger())
+		Run(ctx, open, light, nil, pc, testLogger())
 		close(done)
 	}()
 	t.Cleanup(func() {
@@ -587,7 +406,7 @@ func TestShutdownOverUDPStopsDaemon(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		Run(ctx, open, nil, nil, cancel, pc, testLogger())
+		Run(ctx, open, nil, cancel, pc, testLogger())
 		close(done)
 	}()
 	addr := pc.LocalAddr().String()
@@ -765,54 +584,6 @@ func TestHandleCommandRoutesLightAtPrefix(t *testing.T) {
 	}
 }
 
-// --- physical mute-button -> key injection (fake HID + fake injector) ---
-
-// fakeInjector implements KeyInjector: counts calls, returns err.
-type fakeInjector struct {
-	calls atomic.Int32
-	err   error
-}
-
-func (f *fakeInjector) Inject() error {
-	f.calls.Add(1)
-	return f.err
-}
-
-func TestDeviceMuteEventInjectsSweepKey(t *testing.T) {
-	dev := newFakeDevice()
-	inj := &fakeInjector{}
-	_, _ = startDaemonInject(t, func() (Device, error) { return dev, nil }, inj)
-	waitFor(t, "handshake", func() bool { return dev.writeCount() >= 2 })
-
-	dev.events <- inputReport(0x21, 0x01)
-	waitFor(t, "one injection", func() bool { return inj.calls.Load() == 1 })
-}
-
-func TestSoftwareMuteEchoDoesNotInject(t *testing.T) {
-	dev := newFakeDevice()
-	inj := &fakeInjector{}
-	_, ask := startDaemonInject(t, func() (Device, error) { return dev, nil }, inj)
-	waitFor(t, "handshake", func() bool { return dev.writeCount() >= 2 })
-
-	// The 0x20 echo must not change status (fixed regression) and must
-	// never inject. A genuine 0x21 device event, sent right after, is the
-	// synchronization barrier: events are read off one channel in order by
-	// a single goroutine, so once the 0x21's effect (status == "muted") is
-	// visible over UDP, the 0x20 ahead of it has already been fully
-	// processed (Apply + the injection check, both no-ops for op 0x20).
-	dev.events <- inputReport(0x20, '1')
-	dev.events <- inputReport(0x21, 0x01)
-	waitFor(t, "device event tracked", func() bool { return ask("status") == "muted" })
-
-	// The 0x21 barrier is itself a real physical-press event, so it fires
-	// the injector exactly once. Asserting the count stops at exactly 1 --
-	// not 0, since a real device event legitimately injects -- proves the
-	// preceding 0x20 echo contributed no extra (spurious) injection.
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("injector calls = %d, want 1 (only the 0x21 barrier should inject; the 0x20 echo must not)", got)
-	}
-}
-
 func TestSoftwareMuteEchoDoesNotResetOptimisticState(t *testing.T) {
 	dev := newFakeDevice()
 	_, ask := startDaemon(t, func() (Device, error) { return dev, nil })
@@ -834,59 +605,6 @@ func TestSoftwareMuteEchoDoesNotResetOptimisticState(t *testing.T) {
 	if got := ask("status"); got != "muted" {
 		t.Fatalf("status after 0x20 garbage echo = %q, want %q (echo must not reset optimistic state)", got, "muted")
 	}
-}
-
-func TestDeviceMuteChatterIsDebounced(t *testing.T) {
-	// Registered BEFORE startDaemonInject: t.Cleanup is LIFO, so the
-	// harness's stop-and-join cleanup runs first and Run's goroutine is
-	// gone before the var is restored (commit eebd6c7 discipline).
-	old := muteInjectDebounce
-	muteInjectDebounce = time.Hour // the window cannot lapse mid-test
-	t.Cleanup(func() { muteInjectDebounce = old })
-
-	dev := newFakeDevice()
-	inj := &fakeInjector{}
-	_, ask := startDaemonInject(t, func() (Device, error) { return dev, nil }, inj)
-	waitFor(t, "handshake", func() bool { return dev.writeCount() >= 2 })
-
-	dev.events <- inputReport(0x21, 0x01)
-	waitFor(t, "first injection", func() bool { return inj.calls.Load() == 1 })
-
-	dev.events <- inputReport(0x21, 0x00) // chatter, inside the window
-	waitFor(t, "chatter tracked", func() bool { return ask("status") == "unmuted" })
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("chatter injected: calls = %d, want 1", got)
-	}
-}
-
-func TestDeviceMuteFiresAgainAfterDebounceWindow(t *testing.T) {
-	old := muteInjectDebounce
-	muteInjectDebounce = time.Millisecond
-	t.Cleanup(func() { muteInjectDebounce = old })
-
-	dev := newFakeDevice()
-	inj := &fakeInjector{}
-	_, _ = startDaemonInject(t, func() (Device, error) { return dev, nil }, inj)
-	waitFor(t, "handshake", func() bool { return dev.writeCount() >= 2 })
-
-	dev.events <- inputReport(0x21, 0x01)
-	waitFor(t, "first injection", func() bool { return inj.calls.Load() == 1 })
-
-	time.Sleep(5 * time.Millisecond) // let the 1ms window lapse
-	dev.events <- inputReport(0x21, 0x00)
-	waitFor(t, "second injection", func() bool { return inj.calls.Load() == 2 })
-}
-
-func TestInjectFailureIsNonFatal(t *testing.T) {
-	dev := newFakeDevice()
-	inj := &fakeInjector{err: errors.New("sendinput exploded")}
-	_, ask := startDaemonInject(t, func() (Device, error) { return dev, nil }, inj)
-	waitFor(t, "handshake", func() bool { return dev.writeCount() >= 2 })
-
-	dev.events <- inputReport(0x21, 0x01)
-	waitFor(t, "failed injection attempted", func() bool { return inj.calls.Load() == 1 })
-	// The daemon must keep tracking and serving after the failure.
-	waitFor(t, "daemon still serves status", func() bool { return ask("status") == "muted" })
 }
 
 // TestLogCommandDedupesRepeatedStatus guards the daemon-side log-growth
@@ -1067,168 +785,6 @@ func TestLightSettingsVerbsTraverseDaemonOverUDP(t *testing.T) {
 	}
 }
 
-// --- R7-F1: opMu makes conditional verbs atomic vs the event goroutine ---
-
-// blockingInjector blocks inside Inject until released (only the FIRST call
-// announces itself on entered), so a test can hold a compound operation
-// open exactly mid-sweep.
-type blockingInjector struct {
-	entered chan struct{}
-	release chan struct{}
-	once    sync.Once
-	calls   atomic.Int32
-}
-
-func newBlockingInjector() *blockingInjector {
-	return &blockingInjector{entered: make(chan struct{}), release: make(chan struct{})}
-}
-
-func (b *blockingInjector) Inject() error {
-	b.calls.Add(1)
-	b.once.Do(func() { close(b.entered) })
-	<-b.release
-	return nil
-}
-
-// TestConditionalVerbHoldsOpMuAcrossCompound pins R7-F1 structurally: the
-// conditional verb's whole stretch (premise read -> HID write -> tracker
-// update -> F24 sweep) runs under d.opMu, and the session goroutine's
-// event compound (tracker Apply -> sweep) takes the SAME mutex, so a
-// physical 0x21 press can never interleave with the verb's stretch. Pre
-// R7-F1 the event could flip the tracked state AND sweep while a matched
-// conditional, already past its premise read, swept again - one real
-// transition, two sweeps (apps toggled twice = desynced from the mic).
-// Pin: while a matched conditional blocks MID-SWEEP (inside Inject), the
-// event path on the same daemon MUST block; after the sweep releases, the
-// event applies normally, exactly one sweep per acting path.
-func TestConditionalVerbHoldsOpMuAcrossCompound(t *testing.T) {
-	d := New(testLogger())
-	dev := newFakeDevice()
-	inj := newBlockingInjector()
-	d.SetDevice(dev)
-	d.Inject = inj
-	d.Track.Set(false) // known unmuted: the "mute-if unmuted" premise
-
-	replyCh := make(chan string, 1)
-	go func() { replyCh <- d.HandleCommand("mute-if unmuted") }()
-	select {
-	case <-inj.entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("conditional verb never reached the sweep")
-	}
-
-	// The verb is parked mid-sweep holding opMu; processing a physical
-	// 0x21 press right now MUST block (pre-R7-F1 it would have applied
-	// and swept concurrently - the double-sweep straddle).
-	eventDone := make(chan struct{})
-	go func() {
-		d.handleEvent(proto.Event{Op: proto.EvtDeviceMute, Value: 0x01})
-		close(eventDone)
-	}()
-	select {
-	case <-eventDone:
-		t.Fatal("the 0x21 event was processed while the conditional verb's compound was mid-sweep (opMu does not span premise->...->sweep)")
-	case <-time.After(100 * time.Millisecond):
-	}
-
-	close(inj.release)
-	if got := <-replyCh; got != "ok" {
-		t.Fatalf("conditional reply = %q, want ok", got)
-	}
-	select {
-	case <-eventDone:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the 0x21 event stayed blocked after the verb released its sweep")
-	}
-	if got := inj.calls.Load(); got != 2 {
-		t.Fatalf("injects = %d, want 2 (one for the matched verb, one for the physical press - each acting path swept exactly once)", got)
-	}
-	if muted, known := d.Track.Status(); !known || !muted {
-		t.Fatalf("tracker = (%v, %v), want (true, true): the serialized event applied after the verb", muted, known)
-	}
-}
-
-// TestConcurrentConditionalsAndEventsSweepCountConsistent is the stress
-// half of R7-F1, meant to run under -race: concurrent conditional-verb
-// goroutines PLUS a stream of injected physical 0x21 events must never
-// produce an unaccounted sweep. With every compound serialized by opMu
-// the sweep count is exactly (#ok conditionals) + (#processed 0x21
-// events) - every "ok" moved the mic once and swept once; every physical
-// press swept once; a refusal swept never. The HID write count likewise
-// tracks only matched conditionals (plus handshake + setup).
-func TestConcurrentConditionalsAndEventsSweepCountConsistent(t *testing.T) {
-	// Registered BEFORE startDaemonInject: t.Cleanup is LIFO, so the
-	// harness's stop-and-join cleanup runs first and Run's goroutines are
-	// gone before the var is restored.
-	old := muteInjectDebounce
-	muteInjectDebounce = 0 // every 0x21 press injects; none are debounce-suppressed
-	t.Cleanup(func() { muteInjectDebounce = old })
-
-	dev := newFakeDevice()
-	inj := &fakeInjector{}
-	_, ask := startDaemonInject(t, func() (Device, error) { return dev, nil }, inj)
-	waitFor(t, "handshake", func() bool { return dev.writeCount() >= 2 })
-
-	// Establish a known state; plain "unmute" never sweeps.
-	if got := ask("unmute"); got != "unmuted" {
-		t.Fatalf("setup unmute = %q, want unmuted", got)
-	}
-
-	const workers = 4
-	const rounds = 30
-	var oks atomic.Int32
-	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func(w int) {
-			defer wg.Done()
-			for i := 0; i < rounds; i++ {
-				cmd := "mute-if unmuted"
-				if (w+i)%2 == 1 {
-					cmd = "unmute-if muted"
-				}
-				switch reply := ask(cmd); {
-				case reply == "ok":
-					oks.Add(1)
-				case strings.HasPrefix(reply, "flipped "):
-				default:
-					t.Errorf("conditional reply %q, want ok or flipped <state> (the fake device/injector never fail)", reply)
-					return
-				}
-			}
-		}(w)
-	}
-
-	// Concurrent physical presses, alternating directions, known count.
-	const presses = 40
-	for i := 0; i < presses; i++ {
-		val := byte(0x01)
-		if i%2 == 1 {
-			val = 0x00
-		}
-		dev.events <- inputReport(0x21, val)
-	}
-	wg.Wait()
-
-	// Barrier: every press must have been processed (each injects exactly
-	// once post-opMu; the count cannot overshoot: only matched verbs and
-	// processed presses ever inject).
-	wantInjects := int(oks.Load()) + presses
-	waitFor(t, "all presses processed", func() bool { return inj.calls.Load() == int32(wantInjects) })
-	if got := inj.calls.Load(); got != int32(wantInjects) {
-		t.Fatalf("sweeps = %d, want exactly %d (%d matched verbs + %d presses): an unaccounted sweep is the R7-F1 double-sweep", got, wantInjects, oks.Load(), presses)
-	}
-	if got, want := dev.writeCount(), 3+int(oks.Load()); got != want {
-		t.Fatalf("HID writes = %d, want %d (2 handshake + 1 setup + %d matched verbs; a refusal never writes)", got, want, oks.Load())
-	}
-	// Final state consistency: after all compounds the tracker holds a
-	// definitive state (some serialized last op won), and the harassment
-	// above never left it unknown or half-written.
-	if got := ask("status"); got != "muted" && got != "unmuted" {
-		t.Fatalf("final status = %q, want a definitive muted|unmuted", got)
-	}
-}
-
 // --- R7-F3: 128-byte receive buffer vs oversized settings deletes ---
 
 // TestOversizedSettingsDeleteRejectsWholeOnWire pins R7-F3 over a REAL
@@ -1383,49 +939,32 @@ func TestFullBufferDatagramRefusedOnWire(t *testing.T) {
 
 // --- R8-F2: tracker staleness resets to unknown ---
 
-// TestUndecodableDeviceMuteEventResetsTrackedState pins R8-F2a: a PHYSICAL
-// 0x21 press whose value byte does not decode leaves the mic's true state
-// unreadable, so the tracker drops to UNKNOWN (conditional verbs refuse
-// with "flipped unknown" instead of acting on stale belief) - while the
-// legacy F24 sweep STILL fires on that same press (the button's
-// meeting-app behavior never depended on the value byte). A DECODABLE
-// 0x21 press (the control) keeps tracking and injecting normally.
+// TestUndecodableDeviceMuteEventResetsTrackedState pins that a physical
+// 0x21 press whose value byte does not decode resets the tracked state to
+// unknown, while a decodable 0x21 press updates tracked state normally.
 func TestUndecodableDeviceMuteEventResetsTrackedState(t *testing.T) {
 	d := New(testLogger())
-	inj := &fakeInjector{}
-	d.Inject = inj
-	d.Track.Set(true) // known muted: believable premise pre-reset
+	d.Track.Set(true) // known muted pre-reset
 	d.handleEvent(proto.Event{Op: proto.EvtDeviceMute, Value: 0x0b})
 	if _, known := d.Track.Status(); known {
-		t.Fatal("an undecodable 0x21 value must reset the tracked state to unknown (premise safety, R8-F2)")
+		t.Fatal("an undecodable 0x21 value must reset the tracked state to unknown")
 	}
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("injects = %d, want 1: the legacy F24 sweep still runs on an undecodable press", got)
-	}
-	if got := d.HandleCommand("unmute-if muted"); got != "flipped unknown" {
-		t.Fatalf("unmute-if muted after the reset = %q, want %q (the stale belief must NOT drive the verb; R11-F4: only the safe opposite-state forms exist to probe with)", got, "flipped unknown")
+	if got := d.HandleCommand("status"); got != "unknown" {
+		t.Fatalf("status after reset = %q, want %q", got, "unknown")
 	}
 
-	// Control, fresh daemon: a decodable 0x21 press tracks AND injects.
+	// Control, fresh daemon: a decodable 0x21 press tracks normally.
 	d2 := New(testLogger())
-	inj2 := &fakeInjector{}
-	d2.Inject = inj2
 	d2.handleEvent(proto.Event{Op: proto.EvtDeviceMute, Value: 0x01})
 	if muted, known := d2.Track.Status(); !known || !muted {
 		t.Fatalf("tracker after a decodable 0x21 = (%v, %v), want (true, true)", muted, known)
 	}
-	if got := inj2.calls.Load(); got != 1 {
-		t.Fatalf("injects after the decodable press = %d, want 1", got)
-	}
 }
 
-// TestReconnectResetsTrackedState pins R8-F2b end-to-end through Run's
-// reconnect machinery: a fresh session/handshake must NOT inherit the
-// dead session's tracked mute state (the mic may have been toggled while
-// disconnected, and there is no state query), so after the new device
-// binds, status is "unknown" and conditional verbs refuse with "flipped
-// unknown" - until a real event re-establishes truth and the verbs act
-// again.
+// TestReconnectResetsTrackedState pins Run's reconnect machinery: a fresh
+// session/handshake must NOT inherit the dead session's tracked mute state,
+// so after the new device binds, status is "unknown" until a real event or
+// verb re-establishes truth.
 func TestReconnectResetsTrackedState(t *testing.T) {
 	dev1 := newFakeDevice()
 	dev2 := newFakeDevice()
@@ -1436,8 +975,7 @@ func TestReconnectResetsTrackedState(t *testing.T) {
 		}
 		return dev2, nil
 	}
-	inj := &fakeInjector{}
-	_, ask := startDaemonInject(t, open, inj)
+	_, ask := startDaemon(t, open)
 	waitFor(t, "first handshake", func() bool { return dev1.writeCount() >= 2 })
 	if got := ask("unmute"); got != "unmuted" {
 		t.Fatalf("setup unmute = %q, want unmuted (establishes a known tracked state on session 1)", got)
@@ -1457,107 +995,12 @@ func TestReconnectResetsTrackedState(t *testing.T) {
 	if got := ask("status"); got != "unknown" {
 		t.Fatalf("status after reconnect = %q, want unknown (the dead session's belief must be dropped)", got)
 	}
-	if got := ask("mute-if unmuted"); got != "flipped unknown" {
-		t.Fatalf("mute-if unmuted after reconnect = %q, want %q (conditional verbs refuse on unknown)", got, "flipped unknown")
-	}
-	if got := inj.calls.Load(); got != 0 {
-		t.Fatalf("injects = %d, want 0 (a refused conditional never injects)", got)
-	}
 
-	// A real event on the new session re-establishes truth and the
-	// conditional verbs act again (one press sweep + one verb sweep).
+	// A real event on the new session re-establishes truth.
 	dev2.events <- inputReport(0x21, 0x01)
 	waitFor(t, "status after press on the new session", func() bool { return ask("status") == "muted" })
-	if got := ask("unmute-if muted"); got != "ok" {
-		t.Fatalf("unmute-if muted after the press = %q, want ok", got)
-	}
-	waitFor(t, "press sweep + verb sweep", func() bool { return inj.calls.Load() == 2 })
-}
-
-// --- R9-F1: device bind + tracker reset are ONE atomic opMu compound ---
-
-// TestConditionalVerbBlockedDuringBindRefusesUnknown pins the blocked-verb
-// half of R9-F1: a conditional verb that arrives while Run's session bind
-// holds opMu (device published AND tracker reset as one step) must park
-// until the bind completes, then observe tracked-state UNKNOWN and refuse
-// with "flipped unknown" - NEVER act on the NEW device under the OLD
-// session's premise. The test is in-package so it can hold opMu across
-// the locked bind body exactly like Run does (bindDeviceLocked).
-func TestConditionalVerbBlockedDuringBindRefusesUnknown(t *testing.T) {
-	d := New(testLogger())
-	dev1, dev2 := newFakeDevice(), newFakeDevice()
-	inj := &fakeInjector{}
-	d.Inject = inj
-	d.SetDevice(dev1)
-	d.Track.Set(false) // old session's belief: known unmuted
-
-	// Hold opMu exactly as Run's bind does and run the locked bind body:
-	// dev2 is published and the tracker reset, atomically w.r.t. verbs.
-	d.opMu.Lock()
-	d.bindDeviceLocked(dev2)
-
-	// A conditional verb arriving NOW parks on opMu (the bind is mid-step).
-	replyCh := make(chan string, 1)
-	go func() { replyCh <- d.HandleCommand("mute-if unmuted") }()
-	select {
-	case r := <-replyCh:
-		t.Fatalf("conditional replied %q while the bind held opMu - it must park until the bind completes", r)
-	case <-time.After(100 * time.Millisecond):
-	}
-	d.opMu.Unlock()
-
-	if got := <-replyCh; got != "flipped unknown" {
-		t.Fatalf("conditional after the bind = %q, want %q (the reset leaves no premise to act on)", got, "flipped unknown")
-	}
-	if got := dev2.writeCount(); got != 0 {
-		t.Fatalf("dev2 writes = %d, want 0: a verb blocked on the bind must never act on the NEW device under the OLD premise", got)
-	}
-	if got := inj.calls.Load(); got != 0 {
-		t.Fatalf("injects = %d, want 0 (a refused conditional never sweeps)", got)
-	}
-}
-
-// TestConditionalVerbEntirelyBeforeBindUnaffected pins the other half of
-// R9-F1: a conditional verb that completes BEFORE the bind is a serialized
-// decision on the OLD device under the OLD premise - it runs its HID
-// write and sweep exactly once, and the later bind neither undoes nor
-// duplicates it; only AFTER the bind does the dropped belief make
-// follow-up conditionals refuse.
-func TestConditionalVerbEntirelyBeforeBindUnaffected(t *testing.T) {
-	d := New(testLogger())
-	dev1, dev2 := newFakeDevice(), newFakeDevice()
-	inj := &fakeInjector{}
-	d.Inject = inj
-	d.SetDevice(dev1)
-	d.Track.Set(false) // old session's belief: known unmuted
-
-	// Entirely before the bind: the premise matches the old session's
-	// belief, so the verb acts on the OLD device and sweeps once.
-	if got := d.HandleCommand("mute-if unmuted"); got != "ok" {
-		t.Fatalf("pre-bind conditional = %q, want ok", got)
-	}
-	if got := dev1.writeCount(); got != 1 {
-		t.Fatalf("dev1 writes = %d, want 1 (the matched verb wrote the OLD device)", got)
-	}
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("injects = %d, want 1 (one matched verb, one sweep)", got)
-	}
-
-	// The real public bind path: publishes dev2 AND drops the old belief in
-	// one opMu step. A follow-up conditional premised on the dead session's
-	// belief (muted) now refuses; the pre-bind verb's work is untouched.
-	d.bindDevice(dev2)
-	if got := d.HandleCommand("status"); got != "unknown" {
-		t.Fatalf("status after bind = %q, want unknown", got)
-	}
-	if got := d.HandleCommand("unmute-if muted"); got != "flipped unknown" {
-		t.Fatalf("post-bind conditional premised on the old belief = %q, want %q", got, "flipped unknown")
-	}
-	if got := dev2.writeCount(); got != 0 {
-		t.Fatalf("dev2 writes = %d, want 0", got)
-	}
-	if got := inj.calls.Load(); got != 1 {
-		t.Fatalf("injects after the refused conditional = %d, want 1 (the pre-bind sweep stands; the refusal adds none)", got)
+	if got := ask("unmute"); got != "unmuted" {
+		t.Fatalf("unmute after the press = %q, want unmuted", got)
 	}
 }
 

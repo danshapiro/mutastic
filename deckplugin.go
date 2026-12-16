@@ -8,8 +8,7 @@
 // redirected to OpenDeck's per-plugin log). main() detects either the
 // explicit "deckplugin" subcommand or that leading -port flag. The
 // platform-free protocol + state machine live in internal/deckplugin;
-// this file supplies the real WebSocket, UDP client, F24 injector, and
-// log file.
+// this file supplies the real WebSocket, UDP client, and log file.
 package main
 
 import (
@@ -37,23 +36,12 @@ var errNoReply = errors.New("no reply from daemon")
 // askDaemon sends one UDP command to the daemon and returns the trimmed
 // reply. It is the reply-returning core of runClient (which prints);
 // both share the daemon's plain-text protocol on udpAddr. The mic verb
-// surface handled here (see internal/daemon/HandleCommand and
-// internal/proto for the conditional-verb grammar):
+// surface handled here (see internal/daemon/HandleCommand):
 //
-//   - "status"                    -> "muted" | "unmuted" | "unknown"
-//   - "mute" | "unmute"           -> the new state ("muted"/"unmuted")
-//   - "toggle"                    -> the new state (unknown resolves to mute)
-//   - "shutdown"                  -> "shutting down" (the daemon then exits)
-//   - "mute-if unmuted" / "unmute-if muted"  (ONLY these two
-//     opposite-state forms - the premise the verb acts FROM; R6-F2 atomic
-//     conditional verbs, used by the tray. R11-F4: the same-state
-//     combinations "mute-if muted" / "unmute-if unmuted" are rejected at
-//     parse like any other malformed shape -> "error: unknown command",
-//     because they would still inject the blind F24 sweep against an
-//     UNCHANGED mic) -> "ok" (premise matched: the absolute verb AND one
-//     F24 meeting-app sweep ran in the same serveUDP step), "flipped
-//     muted|unmuted" or "flipped unknown" (premise failed: NO verb, NO
-//     inject), or "error: <reason>"
+//   - "status"          -> "muted" | "unmuted" | "unknown"
+//   - "mute" | "unmute" -> the new state ("muted"/"unmuted")
+//   - "toggle"          -> the new state (unknown resolves to mute)
+//   - "shutdown"        -> "shutting down" (the daemon then exits)
 //
 // plus the "light ..." pass-through family documented in README. Anything
 // unrecognized replies "error: unknown command".
@@ -156,11 +144,7 @@ func runDeckPlugin(args []string) int {
 	}
 	defer ws.Close()
 
-	var inject deckplugin.Injector
-	if ki := newKeyInjector(); ki != nil {
-		inject = ki // nil on non-Windows: keyDown still toggles the daemon, skips F24
-	}
-	p := deckplugin.New(wsConn{ws}, udpDaemonClient{udpAddr}, inject, logger)
+	p := deckplugin.New(wsConn{ws}, udpDaemonClient{udpAddr}, logger)
 	if err := p.Run(context.Background(), cfg.RegisterEvent, cfg.PluginUUID); err != nil {
 		logger.Printf("deckplugin exiting: %v", err)
 		return 1

@@ -1,14 +1,14 @@
 # ✨ mutastic
 
-**Your whole meeting desk, in one place.** One press mutes the microphone and
-your meeting apps. One glance tells you whether you're live. Name your favorite
+**Your microphone and desk lights, in one place.** One press mutes your Blue
+Yeti X microphone. One glance tells you whether you're live. Name your favorite
 lighting once — one click brings it back whenever you want it.
 
-## 🎙️ Mute everything at once
+## 🎙️ Control your microphone
 
-Tap the mute button on the microphone, a Stream Deck key, or the tray menu —
-the mic and your meeting apps move together in a single press. Teams, Zoom,
-Webex, and Meet all follow your mic; your whole desk flips at once.
+Tap the mute button on the microphone, a Stream Deck key, the tray menu, or the
+web panel — the Yeti X hardware mute flips in a single press, and Mutastic
+tracks the live state everywhere at once.
 
 ## 👀 Always know your state
 
@@ -69,12 +69,12 @@ browser until you want it.
 
 ## 🎮 Stream Deck, command line, scripts
 
-Two native OpenDeck key actions — one that toggles mute everywhere with a true
-mic-state icon, one that toggles the lights with an any-light-on icon. And the
-panel and the tray are front ends for `mutastic` commands: anything you can
-click, you can script — set states absolutely, nudge brightness or warmth in
-steps (perfect for pedals and dials), read status back from a shell, or snap a
-still frame from any OBS source:
+Two native OpenDeck key actions — one that toggles the Yeti X hardware mute
+with a true mic-state icon, one that toggles the lights with an any-light-on
+icon. And the panel and the tray are front ends for `mutastic` commands:
+anything you can click, you can script — set states absolutely, nudge brightness
+or warmth in steps, read status back from a shell, or snap a still frame from
+any OBS source:
 
 ```
 mutastic obs snapshot --out desk.png
@@ -91,7 +91,7 @@ repo, then:
 
 ```cmd
 deploy\deploy.cmd      # installs, wires autostart, and launches everything
-                       # (AutoHotkey v1.1 and OpenDeck installed on the Windows side)
+                       # (with OpenDeck installed on the Windows side)
 ```
 
 That's it — the tray icon appears, the panel answers in your browser, and
@@ -102,11 +102,5 @@ everything comes back on its own at every login.
 - **Windows** 10/11 — starts at login, lives in the notification area
 - A **Logitech Blue Yeti X** microphone
 - **NEEWER PL81 PRO** video-light panels (one or many)
-- **Microsoft Teams, Zoom, Webex, and Google Meet**
 - A **Stream Deck**, via **OpenDeck**
 - **OBS Studio** — still-frame capture from any source
-- **AutoHotkey** and your favorite scripting
-
-Curious how the hardware magic works? The deep dives live in
-[`docs/`](docs/), and [`AGENTS.md`](AGENTS.md) orients contributors and coding
-agents.

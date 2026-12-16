@@ -44,9 +44,6 @@ func main() {
 		os.Exit(2)
 	}
 	if os.Args[1] == "daemon" {
-		if len(os.Args) > 2 && os.Args[2] == "--test-inject" {
-			os.Exit(runTestInject(os.Stdout))
-		}
 		os.Exit(runDaemon())
 	}
 	// Stream Deck plugin mode. OpenDeck launches the binary from the
@@ -133,25 +130,7 @@ func runClient(cmd, addr string, timeout time.Duration, out io.Writer) int {
 	return 0
 }
 
-// runTestInject exercises the SendInput plumbing once and exits: a hidden
-// smoke command for live verification (`mutastic daemon --test-inject`).
-// With the AHK script running, this fires the F24 meeting-app sweep
-// exactly as a physical mic-button press would (harmless when no meeting
-// windows are open: the sweep finds nothing).
-func runTestInject(out io.Writer) int {
-	inj := newKeyInjector()
-	if inj == nil {
-		fmt.Fprintln(out, "error: key injection is only supported on Windows")
-		return 1
-	}
-	if err := inj.Inject(); err != nil {
-		fmt.Fprintln(out, "error:", err)
-		return 1
-	}
-	fmt.Fprintln(out, "injected F24")
-	return 0
-}
-
+// runDaemon runs the resident HID + serial + UDP daemon.
 func runDaemon() int {
 	hideConsoleIfOwned()
 
@@ -188,7 +167,7 @@ func runDaemon() int {
 		lights.Run(ctx)
 		close(lightsDone)
 	}()
-	daemon.Run(ctx, open, lights, newKeyInjector(), stop, pc, logger)
+	daemon.Run(ctx, open, lights, stop, pc, logger)
 	// Join the light manager before exiting: its ctx-done teardown drains
 	// each serial session (bounded internally by drainTimeout per light),
 	// and process exit must not cut that off mid-write.
